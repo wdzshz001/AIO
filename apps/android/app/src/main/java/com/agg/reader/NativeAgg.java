@@ -108,11 +108,13 @@ public final class NativeAgg {
             return;
         }
 
-        if ("renderHtml".equals(method) || "harvestLinks".equals(method) || "captureMedia".equals(method)) {
+        if ("renderHtml".equals(method) || "harvestLinks".equals(method)
+                || "captureMedia".equals(method) || "submitForm".equals(method)) {
             main.post(() -> {
                 try {
                     if ("renderHtml".equals(method)) renderAsync(args, id);
                     else if ("harvestLinks".equals(method)) harvestAsync(args, id);
+                    else if ("submitForm".equals(method)) submitFormAsync(args, id);
                     else captureAsync(args, id);
                 } catch (Exception e) {
                     reject(id, e.getMessage());
@@ -321,6 +323,57 @@ public final class NativeAgg {
             }
         });
         v.loadUrl(url);
+        main.postDelayed(finish, timeout);
+    }
+
+    /** 表单搜索/登录：在隐藏 WebView 里真实提交，带 Cloudflare Cookie，避免 OkHttp 被拦截 */
+    private void submitFormAsync(JSONArray args, String id) {
+        String pageUrl = args.optString(1);
+        String actionUrl = args.optString(2);
+        JSONObject fields = args.optJSONObject(3);
+        JSONObject opts = args.optJSONObject(4);
+        long timeout = opts == null ? 45_000 : opts.optLong("timeoutMs", 45_000);
+        String waitFor = opts == null ? "" : opts.optString("waitFor", "");
+        final long deadline = System.currentTimeMillis() + timeout;
+
+        WebView v = newWebView();
+        addHidden(v);
+        AtomicBoolean submitted = new AtomicBoolean(false);
+        AtomicBoolean done = new AtomicBoolean(false);
+        Runnable finish = () -> {
+            if (!done.compareAndSet(false, true)) return;
+            captureHtml(v, id);
+        };
+
+        v.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String u) {
+                if (done.get()) return;
+                // 第一次 finished 是表单所在页；第二次是 POST 后的结果页
+                if (!submitted.compareAndSet(false, true)) {
+                    if (waitFor != null && !waitFor.isEmpty()) {
+                        pollSelector(v, waitFor, deadline, finish);
+                    } else {
+                        main.postDelayed(finish, 800);
+                    }
+                    return;
+                }
+                String data = fields == null ? "{}" : fields.toString();
+                String js = "(function(){var data=" + data + ";"
+                        + "var f=document.createElement('form');f.method='post';"
+                        + "f.action=" + JSONObject.quote(actionUrl) + ";f.style.display='none';"
+                        + "Object.keys(data).forEach(function(k){var i=document.createElement('input');"
+                        + "i.type='hidden';i.name=k;i.value=String(data[k]);f.appendChild(i);});"
+                        + "document.body.appendChild(f);f.submit();return true;})()";
+                v.evaluateJavascript(js, null);
+            }
+
+            @Override
+            public void onReceivedError(WebView view, int code, String desc, String failingUrl) {
+                Log.w(TAG, "submit form error " + code + " " + desc);
+            }
+        });
+        v.loadUrl(pageUrl);
         main.postDelayed(finish, timeout);
     }
 
