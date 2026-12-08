@@ -551,9 +551,10 @@ public final class NativeAgg {
 
     private void addHidden(WebView v) {
         FrameLayout root = activity.getRoot();
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(2, 2);
-        lp.leftMargin = -4;
-        lp.topMargin = -4;
+        // 隐藏但保持正常桌面视口；2x2 会被响应式站点当成手机布局，导致选择器/标题解析错位
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1280, 1400);
+        lp.leftMargin = -3000;
+        lp.topMargin = -3000;
         root.addView(v, lp);
     }
 

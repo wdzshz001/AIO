@@ -113,16 +113,24 @@ const shuba69: Site = {
     const parseRows = (doc: Document): BookRef[] => {
       const list: BookRef[] = [];
       for (const row of qsa(doc, 'table.list-item, .list-item')) {
-        const a = qs<HTMLAnchorElement>(row, '.article a[href], a[href*="/book/"]');
+        const anchors = qsa<HTMLAnchorElement>(row, '.article a[href], a[href*="/book/"]');
+        const a =
+          anchors.find((el) => clean(text(el))) ??
+          anchors.find((el) => /span|highlight/i.test(el.innerHTML)) ??
+          anchors[0];
         const href = a?.getAttribute('href');
         if (!href) continue;
         const url = ctx.abs(href);
         if (!url) continue;
 
         const meta = text(qs(row, '.fs12.gray'));
+        const title =
+          clean(text(a)) ||
+          clean(text(qs(row, '.highlight'))) ||
+          clean(text(qs(row, '.article h1, .article h2, .article h3, .article .title')));
         list.push({
           url,
-          title: text(a),
+          title,
           author: /作者[:：]\s*([^\s阅]+)/.exec(meta)?.[1],
           cover: coverUrl(attr(qs(row, 'img'), 'src')),
           extra: /字数[：:]\s*(.+)$/.exec(meta)?.[1],
@@ -145,8 +153,21 @@ const shuba69: Site = {
       audit('GET render parsed', {
         count: books.length,
         title: doc.title,
+        htmlLen: doc.documentElement?.outerHTML.length ?? 0,
         titles: books.slice(0, 3).map((b) => b.title),
       });
+      const sampleRows = qsa(doc, 'table.list-item, .list-item').slice(0, 2);
+      audit(
+        'rows sample',
+        sampleRows.map((row) => ({
+          text: clean(text(row)).slice(0, 120),
+          anchors: qsa<HTMLAnchorElement>(row, 'a').slice(0, 4).map((a) => ({
+            href: a.getAttribute('href'),
+            text: clean(text(a)).slice(0, 60),
+            html: a.innerHTML.replace(/\s+/g, ' ').slice(0, 100),
+          })),
+        })),
+      );
       return books;
     } catch (e) {
       audit('GET render failed', {
