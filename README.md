@@ -25,13 +25,13 @@ Windows：
 npm run dist:win
 ```
 
-产物在 `release/聚合阅读-0.4.6-portable.exe`。运行后会在 EXE 同级创建 `data/`，
+产物在 `release/聚合阅读-0.4.7-portable.exe`。运行后会在 EXE 同级创建 `data/`，
 设置、书架、缓存都放在里面，移动时 EXE + `data/` 一起复制即可。
 第一次运行可能被 SmartScreen 拦一下，点「更多信息 → 仍要运行」。
 
 Android：
 
-- 产物 `release/agg-reader-0.4.6-android.apk`（minSdk 26，targetSdk 35，debug 签名，可侧载）
+- 产物 `release/agg-reader-0.4.7-android.apk`（minSdk 26，targetSdk 35，debug 签名，可侧载）
 - 源码与构建说明见 [apps/android/README.md](apps/android/README.md)
 - 当前已验证首页、小说/漫画、搜索、动画选源与播放（PC）；Android 动画链路仍需真机验证
 
@@ -112,8 +112,8 @@ GitHub Actions 自动构建：`.github/workflows/build.yml`。push main 只构�
   不再等全部分页和原图抓完才首屏。
 - **诊断日志**：设置 → 关于新增“导出/复制最近 10 分钟日志”，记录换源搜索的源站、
   返回条数、匹配分数和异常；Android 可直接复制发给开发者。
-- **69书吧搜索**：搜索入口是 POST `/search/`，Android 端改用隐藏 WebView 带 Cloudflare
-  Cookie 提交表单，修复换源显示无结果。
+- **69书吧搜索**：结果页支持 GET `/search/?searchkey=`（不是旧的 `/search/1?`），
+  GET 优先；只有 GET 为空时才回退 POST 表单，避免触发 Cloudflare 人机验证。
 - **频道状态记忆**：从频道页进入书籍/阅读再返回，会恢复所选源、推荐/排行/分类、分类 chip
   和频道列表滚动位置；发现页滚动位置同样恢复。
 - **小说阅读**：不做全屏；阅读器顶栏提供换源、刷新图标，另保留字号/主题设置。
@@ -252,7 +252,7 @@ assets/app.ico 快捷方式图标
 - 各站并行搜索，单站失败不影响其他站（错误就地显示 + 重试 / 去验证）；结果按「站点+关键词」缓存 10 分钟。
 - 三种实现样本：
   - `起点`：移动端静态页，搜索 `/so/{关键词}.html`
-  - `69书吧`：结果页可以直接 GET（`/search/1?searchkey=`）
+  - `69书吧`：结果页可以直接 GET（`/search/?searchkey=`）
   - `同人小说网`：只有 POST 表单，走 `ctx.submit()`；该站还有 60 秒搜索频率限制，超限会提示原因
 - 点击结果直接进书籍页；目录边采边显示（先给前 100 章，剩下的后台继续），不用等整本目录采集完。
 

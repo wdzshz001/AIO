@@ -110,7 +110,46 @@ const shuba69: Site = {
 
   async search(ctx, keyword) {
     audit(`search start "${keyword}"`);
-    // 69 书吧的搜索入口是 POST /search/，不是 /search/1?searchkey=
+    const parseRows = (doc: Document): BookRef[] => {
+      const list: BookRef[] = [];
+      for (const row of qsa(doc, 'table.list-item, .list-item')) {
+        const a = qs<HTMLAnchorElement>(row, '.article a[href], a[href*="/book/"]');
+        const href = a?.getAttribute('href');
+        if (!href) continue;
+        const url = ctx.abs(href);
+        if (!url) continue;
+
+        const meta = text(qs(row, '.fs12.gray'));
+        list.push({
+          url,
+          title: text(a),
+          author: /作者[:：]\s*([^\s阅]+)/.exec(meta)?.[1],
+          cover: coverUrl(attr(qs(row, 'img'), 'src')),
+          extra: /字数[：:]\s*(.+)$/.exec(meta)?.[1],
+        });
+      }
+      return list;
+    };
+
+    // 搜索结果页支持 GET /search/?searchkey=；旧代码用的 /search/1? 是错误入口。
+    // GET 不需要触发 POST 表单，也不会被 Cloudflare 的“人机验证”拦住。
+    try {
+      const url = `${BASE}/search/?searchkey=${encodeURIComponent(keyword)}`;
+      const doc = await ctx.doc(url);
+      const books = parseRows(doc);
+      audit('GET /search/ parsed', {
+        count: books.length,
+        title: doc.title,
+        titles: books.slice(0, 3).map((b) => b.title),
+      });
+      if (books.length) return books;
+    } catch (e) {
+      audit('GET /search/ failed', {
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+
+    // 兜底：少数节点把 GET 搜索结果重定向到表单页时才走 POST
     let doc: Document;
     try {
       doc = await ctx.submit(
@@ -124,34 +163,13 @@ const shuba69: Site = {
         title: doc.title,
       });
     } catch (e) {
-      audit('POST /search/ failed, fallback GET', {
+      audit('POST /search/ failed', {
         error: e instanceof Error ? e.message : String(e),
       });
-      // 兼容旧版入口
-      doc = await ctx.doc(
-        `${BASE}/search/1?searchkey=${encodeURIComponent(keyword)}`,
-      );
+      return [];
     }
-    const books: BookRef[] = [];
-
-    for (const row of qsa(doc, 'table.list-item, .list-item')) {
-      const a = qs<HTMLAnchorElement>(row, '.article a[href], a[href*="/book/"]');
-      const href = a?.getAttribute('href');
-      if (!href) continue;
-      const url = ctx.abs(href);
-      if (!url) continue;
-
-      const meta = text(qs(row, '.fs12.gray'));
-      books.push({
-        url,
-        title: text(a),
-        author: /作者[:：]\s*([^\s阅]+)/.exec(meta)?.[1],
-        cover: coverUrl(attr(qs(row, 'img'), 'src')),
-        extra: /字数[：:]\s*(.+)$/.exec(meta)?.[1],
-      });
-    }
-
-    audit('search parsed', {
+    const books = parseRows(doc);
+    audit('POST /search/ parsed', {
       count: books.length,
       titles: books.slice(0, 3).map((b) => b.title),
     });

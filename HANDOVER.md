@@ -44,7 +44,7 @@
 
 ### Windows 免安装包
 
-- `npm run dist:win` → `release/聚合阅读-0.4.6-portable.exe`
+- `npm run dist:win` → `release/聚合阅读-0.4.7-portable.exe`
 - `apps/desktop/package.json` 内置 electron-builder `portable` 配置；本机无 GitHub Electron 下载网络，
   用 `electronDist: ../../node_modules/electron/dist` 走本地 Electron。
 - `winCodeSign` 在本机因无符号链接权限解压失败，暂时 `signAndEditExecutable: false`；
@@ -70,6 +70,8 @@
 - **路由**：新增 `discover`、`channels(appId)`，左侧栏「发现」、AppPage 右上角「频道」进入。
 - **CloudWN 首屏**：`chapterCloudwn` 用 `onPartial` 先发第一页缩略图，再并行抓分页/原图并按页顺序 emit；
   不再先等所有分页文档和所有 view 原图。
+- **69书吧搜索**：搜索结果页支持 GET `/search/?searchkey=`（旧 `/search/1?` 是错误入口）；
+  GET 优先，只有 GET 空结果时才回退 POST 表单。GET 不触发 Cloudflare 人机验证。
 - **Android 表单搜索**：`submitForm` 从 OkHttp 改为隐藏 WebView 真实提交表单，
   带 Cloudflare Cookie；修复 69书吧换源在 Android 被安全校验拦截而显示无结果。
 - **69书吧搜索**：搜索入口是 POST `/search/`（searchkey + searchtype=all），旧实现用
@@ -126,7 +128,7 @@
 - **Android**：已实现原生 WebView 壳（`apps/android`，Java，不需要 Capacitor）：
   `MainActivity` + `NativeAgg`（OkHttp/Cookie、隐藏 WebView、表单、媒体嗅探）
   + `MediaProxy`（127.0.0.1 图片/MP4 Range/m3u8 重写）。
-  APK：`release/agg-reader-0.4.6-android.apk`；构建工具 JDK21/SDK35/Gradle 8.10 已装在
+  APK：`release/agg-reader-0.4.7-android.apk`；构建工具 JDK21/SDK35/Gradle 8.10 已装在
   `C:\za\android-tools`。已在 x86 模拟器验证：首页、小说首页/详情/免费章节、搜索结果、
   漫画首页/详情/24 张原图阅读（1080×1620）。动画 Bangumi 接口在当前模拟器网络超时，
   视频链路未在真机验证。
