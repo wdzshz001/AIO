@@ -101,12 +101,25 @@ const shuba69: Site = {
   },
 
   async search(ctx, keyword) {
-    // 列表页是 GET，但入口表单是 POST；搜索结果页本身可以直接 GET
-    const doc = await ctx.doc(`${BASE}/search/1?searchkey=${encodeURIComponent(keyword)}`);
+    // 69 书吧的搜索入口是 POST /search/，不是 /search/1?searchkey=
+    let doc: Document;
+    try {
+      doc = await ctx.submit(
+        BASE + '/',
+        `${BASE}/search/`,
+        { searchkey: keyword, searchtype: 'all' },
+        { waitFor: 'table.list-item, .msgbox', timeoutMs: 30_000 },
+      );
+    } catch {
+      // 兼容旧版入口
+      doc = await ctx.doc(
+        `${BASE}/search/1?searchkey=${encodeURIComponent(keyword)}`,
+      );
+    }
     const books: BookRef[] = [];
 
-    for (const row of qsa(doc, 'table.list-item')) {
-      const a = qs<HTMLAnchorElement>(row, '.article a[href]');
+    for (const row of qsa(doc, 'table.list-item, .list-item')) {
+      const a = qs<HTMLAnchorElement>(row, '.article a[href], a[href*="/book/"]');
       const href = a?.getAttribute('href');
       if (!href) continue;
       const url = ctx.abs(href);
