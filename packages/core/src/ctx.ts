@@ -16,7 +16,7 @@ import { absUrl, parseHtml, stripOverlays } from './dom.ts';
 
 /** 常见的人机验证 / 拦截页特征 */
 const BLOCK_RE =
-  /aegis_altcha|altcha-widget|cf-challenge|__cf_chl|Just a moment|Checking your browser|cf-browser-verification|Verification<\/title>|请稍候|安全验证|正在进行安全验证|you have been blocked|Attention Required|cf-error-details|Ray ID|Access denied/i;
+  /aegis_altcha|altcha-widget|cf-challenge|__cf_chl|cf_chl_opt|challenge-platform|Please complete human verification|Just a moment|Checking your browser|cf-browser-verification|Verification<\/title>|请稍候|安全验证|正在进行安全验证|you have been blocked|Attention Required|cf-error-details|Ray ID|Access denied/i;
 
 export function looksBlocked(html: string, status: number): boolean {
   if (status === 403 || status === 429 || status === 503) return true;

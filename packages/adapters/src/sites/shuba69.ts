@@ -131,52 +131,29 @@ const shuba69: Site = {
       return list;
     };
 
-    // 搜索结果页支持 GET /search/?searchkey=；旧代码用的 /search/1? 是错误入口。
-    // GET 不需要触发 POST 表单，也不会被 Cloudflare 的“人机验证”拦住。
+    // 结果页支持 GET；但 Android 静态请求经常先拿到 Cloudflare 验证页，
+    // 必须强制走隐藏 WebView，并等真正的 table.list-item 出现后再解析。
     try {
       const url = `${BASE}/search/?searchkey=${encodeURIComponent(keyword)}`;
+      audit('GET render start');
       const doc = await ctx.doc(url, {
+        render: true,
         waitFor: 'table.list-item, .msgbox',
         timeoutMs: 30_000,
       });
       const books = parseRows(doc);
-      audit('GET /search/ parsed', {
+      audit('GET render parsed', {
         count: books.length,
         title: doc.title,
         titles: books.slice(0, 3).map((b) => b.title),
       });
-      if (books.length) return books;
+      return books;
     } catch (e) {
-      audit('GET /search/ failed', {
-        error: e instanceof Error ? e.message : String(e),
-      });
-    }
-
-    // 兜底：少数节点把 GET 搜索结果重定向到表单页时才走 POST
-    let doc: Document;
-    try {
-      doc = await ctx.submit(
-        BASE + '/',
-        `${BASE}/search/`,
-        { searchkey: keyword, searchtype: 'all' },
-        { waitFor: 'table.list-item, .msgbox', timeoutMs: 30_000 },
-      );
-      audit('POST /search/ returned', {
-        rows: qsa(doc, 'table.list-item, .list-item').length,
-        title: doc.title,
-      });
-    } catch (e) {
-      audit('POST /search/ failed', {
+      audit('GET render failed', {
         error: e instanceof Error ? e.message : String(e),
       });
       return [];
     }
-    const books = parseRows(doc);
-    audit('POST /search/ parsed', {
-      count: books.length,
-      titles: books.slice(0, 3).map((b) => b.title),
-    });
-    return books;
   },
 
   async detail(ctx, url) {
