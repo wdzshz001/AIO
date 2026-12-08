@@ -38,7 +38,12 @@ export function createCtx(bridge: HostBridge, site: Site): SiteCtx {
   const cache = new Map<string, { html: string; at: number }>();
 
   async function html(url: string, opts: DocOpts = {}): Promise<string> {
-    const key = (opts.render ? 'R|' : 'F|') + (opts.scroll ? 'S|' : '') + url;
+    const key =
+      (opts.render ? 'R|' : 'F|') +
+      (opts.scroll ? 'S|' : '') +
+      (opts.waitFor ?? site.renderWait ?? '') +
+      '|' +
+      url;
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < runtime.htmlTtlMs) return hit.html;
 
@@ -54,8 +59,8 @@ export function createCtx(bridge: HostBridge, site: Site): SiteCtx {
 
     if (!res || looksBlocked(res.html, res.status)) {
       res = await bridge.renderHtml(site.id, url, {
-        waitFor: site.renderWait,
-        timeoutMs: 45_000,
+        waitFor: opts.waitFor ?? site.renderWait,
+        timeoutMs: opts.timeoutMs ?? 45_000,
         scroll: opts.scroll,
       });
       if (looksBlocked(res.html, res.status)) {

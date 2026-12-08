@@ -223,6 +223,10 @@ export interface DocOpts {
   render?: boolean;
   /** 渲染后滚动页面，触发懒加载/分块加载 */
   scroll?: boolean;
+  /** 渲染时等待该选择器（可跨过 Cloudflare 验证页） */
+  waitFor?: string;
+  /** 渲染超时，默认 45 秒 */
+  timeoutMs?: number;
 }
 
 export interface FormOpts {

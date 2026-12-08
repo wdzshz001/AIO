@@ -135,7 +135,10 @@ const shuba69: Site = {
     // GET 不需要触发 POST 表单，也不会被 Cloudflare 的“人机验证”拦住。
     try {
       const url = `${BASE}/search/?searchkey=${encodeURIComponent(keyword)}`;
-      const doc = await ctx.doc(url);
+      const doc = await ctx.doc(url, {
+        waitFor: 'table.list-item, .msgbox',
+        timeoutMs: 30_000,
+      });
       const books = parseRows(doc);
       audit('GET /search/ parsed', {
         count: books.length,

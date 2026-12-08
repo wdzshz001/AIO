@@ -25,13 +25,13 @@ Windows：
 npm run dist:win
 ```
 
-产物在 `release/聚合阅读-0.4.7-portable.exe`。运行后会在 EXE 同级创建 `data/`，
+产物在 `release/聚合阅读-0.4.8-portable.exe`。运行后会在 EXE 同级创建 `data/`，
 设置、书架、缓存都放在里面，移动时 EXE + `data/` 一起复制即可。
 第一次运行可能被 SmartScreen 拦一下，点「更多信息 → 仍要运行」。
 
 Android：
 
-- 产物 `release/agg-reader-0.4.7-android.apk`（minSdk 26，targetSdk 35，debug 签名，可侧载）
+- 产物 `release/agg-reader-0.4.8-android.apk`（minSdk 26，targetSdk 35，debug 签名，可侧载）
 - 源码与构建说明见 [apps/android/README.md](apps/android/README.md)
 - 当前已验证首页、小说/漫画、搜索、动画选源与播放（PC）；Android 动画链路仍需真机验证
 
@@ -113,7 +113,8 @@ GitHub Actions 自动构建：`.github/workflows/build.yml`。push main 只构�
 - **诊断日志**：设置 → 关于新增“导出/复制最近 10 分钟日志”，记录换源搜索的源站、
   返回条数、匹配分数和异常；Android 可直接复制发给开发者。
 - **69书吧搜索**：结果页支持 GET `/search/?searchkey=`（不是旧的 `/search/1?`），
-  GET 优先；只有 GET 为空时才回退 POST 表单，避免触发 Cloudflare 人机验证。
+  GET 优先；Android 渲染时等待 `table.list-item` 跨过 Cloudflare 验证页，
+  只有 GET 为空时才回退 POST 表单。
 - **频道状态记忆**：从频道页进入书籍/阅读再返回，会恢复所选源、推荐/排行/分类、分类 chip
   和频道列表滚动位置；发现页滚动位置同样恢复。
 - **小说阅读**：不做全屏；阅读器顶栏提供换源、刷新图标，另保留字号/主题设置。
