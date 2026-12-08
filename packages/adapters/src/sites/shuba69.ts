@@ -108,7 +108,7 @@ const shuba69: Site = {
     return parseHome(doc);
   },
 
-  async search(ctx, keyword) {
+﻿  async search(ctx, keyword) {
     audit(`search start "${keyword}"`);
     const parseRows = (doc: Document): BookRef[] => {
       const list: BookRef[] = [];
@@ -122,7 +122,6 @@ const shuba69: Site = {
         if (!href) continue;
         const url = ctx.abs(href);
         if (!url) continue;
-
         const meta = text(qs(row, '.fs12.gray'));
         const title =
           clean(text(a)) ||
@@ -139,8 +138,6 @@ const shuba69: Site = {
       return list;
     };
 
-    // 结果页支持 GET；但 Android 静态请求经常先拿到 Cloudflare 验证页，
-    // 必须强制走隐藏 WebView，并等真正的 table.list-item 出现后再解析。
     try {
       const url = `${BASE}/search/?searchkey=${encodeURIComponent(keyword)}`;
       audit('GET render start');
@@ -203,34 +200,152 @@ const shuba69: Site = {
     return detail;
   },
 
-  async chapters(ctx, bookUrl, onProgress) {
+﻿  async chapters(ctx, bookUrl, onProgress) {
     const id = bookId(bookUrl);
-    if (!id) throw new Error('无法识别书籍编号');
+    if (!id) throw new Error('Cannot parse book id');
 
     const out: Chapter[] = [];
     const seen = new Set<string>();
 
-    // 每页 100 章，链接只能靠真实点击拿到，逐页采集
-    for (let page = 1; page <= 100; page++) {
-      const listUrl = page === 1 ? `${BASE}/indexlist/${id}/` : `${BASE}/indexlist/${id}/${page}/`;
-      let links: HarvestLink[] = [];
+    // Chapter links are not hrefs; a page script decodes them from data-*.
+    // The script's XOR key and bit-rotation are randomized per page, so both
+    // are extracted from that page instead of being hard-coded.
+    const decodeChapters = (doc: Document): string[] => {
+      const script = [...doc.querySelectorAll('script')]
+        .map((s) => s.textContent ?? '')
+        .find((s) => s.includes('getAttribute') && s.includes(".join('')"));
+      if (!script) return [];
+      const m =
+        /getElementById\("([^"]+)"\)[\s\S]*?getAttribute\("([^"]+)"\)\|\|''\)\+\[([\s\S]*?)\]\.join\(''\)/.exec(
+          script,
+        );
+      if (!m) return [];
+      const el = doc.getElementById(m[1]);
+      if (!el) return [];
+      const data = el.getAttribute(m[2]) ?? '';
+      const parts = [...m[3].matchAll(/"([^"]*)"/g)].map((x) => x[1]);
+      if (!data) return [];
+
+      const keyM =
+        /var _\w+=\[((?:\(\d+[\^+\-*]\d+\))(?:,\((?:\d+[\^+\-*]\d+)\))*)\]/.exec(
+          script,
+        );
+      const rotM = /\(\((\w+)>>>(\d+)\)\|\(\1<<(\d+)\)\)&255/.exec(script);
+      if (!keyM || !rotM) return [];
+
+      const key: number[] = [];
+      for (const e of keyM[1].matchAll(/\((\d+)([\^+\-*])(\d+)\)/g)) {
+        const a = Number(e[1]);
+        const b = Number(e[3]);
+        key.push(e[2] === '^' ? a ^ b : e[2] === '+' ? a + b : e[2] === '-' ? a - b : a * b);
+      }
+      const rotate = Number(rotM[2]);
+      if (!key.length || !rotate) return [];
+
       try {
-        links = await ctx.harvest(listUrl, '.ch-item');
+        const raw = atob((data + parts.join('')).split('').reverse().join(''));
+        const bytes: number[] = [];
+        for (let i = 0; i < raw.length; i++) {
+          let c = raw.charCodeAt(i);
+          c = ((c >>> rotate) | (c << (8 - rotate))) & 0xff;
+          bytes.push(c ^ key[i % key.length]);
+        }
+        const decoded = new TextDecoder().decode(Uint8Array.from(bytes));
+        const dl = decoded.split('\n');
+        if (dl[0] !== '1') return [];
+        const prefix = dl[1] ?? '';
+        const suffix = dl[2] ?? '';
+        const nums = (dl[3] ?? '').split(',');
+        const urls: string[] = [];
+        let n = 0;
+        for (let i = 0; i < nums.length; i++) {
+          const delta = parseInt(nums[i], 36);
+          if (!Number.isFinite(delta)) continue;
+          n = i === 0 ? delta : n + delta;
+          urls.push(`${prefix}${n}${suffix}`);
+        }
+        return urls;
       } catch {
+        return [];
+      }
+    };
+
+    for (let page = 1; page <= 100; page++) {
+      const listUrl =
+        page === 1 ? `${BASE}/indexlist/${id}/` : `${BASE}/indexlist/${id}/${page}/`;
+      let doc: Document;
+      try {
+        // Prefer OkHttp: raw HTML still has data-* (the page script removes it after render).
+        ctx.clearCache?.();
+        doc = await ctx.doc(listUrl);
+        if (!decodeChapters(doc).length) {
+          // Android may get a Cloudflare page. Prime cookies in the hidden WebView,
+          // then clear cache and fetch raw HTML again through OkHttp.
+          audit('chapters prime render', { page });
+          await ctx.doc(listUrl, {
+            render: true,
+            waitFor: '.ch-item',
+            timeoutMs: 30_000,
+          });
+          ctx.clearCache?.();
+          doc = await ctx.doc(listUrl);
+        }
+      } catch (e) {
+        audit('chapters failed', {
+          page,
+          error: e instanceof Error ? e.message : String(e),
+        });
         break;
       }
-      const fresh = links.filter((l) => /\/read\//.test(l.url) && !seen.has(l.url));
-      if (!fresh.length) break;
-      for (const l of fresh) {
-        seen.add(l.url);
-        out.push({ title: clean(l.text), url: l.url });
+      const urls = decodeChapters(doc);
+      const titles = qsa(doc, '.ch-item').map((el) => clean(text(el)));
+      audit('chapters page', {
+        page,
+        htmlLen: doc.documentElement?.outerHTML.length ?? 0,
+        urls: urls.length,
+        titles: titles.length,
+        first: urls.slice(0, 2),
+      });
+
+      let source: { url: string; title: string }[] = urls.map((url, i) => ({
+        url,
+        title: titles[i] || '',
+      }));
+      // 页面脚本结构变化/静态 HTML 被服务端裁剪时，回退到真实点击采集。
+      if (!source.length) {
+        try {
+          const links = await ctx.harvest(listUrl, '.ch-item');
+          audit('chapters harvest fallback', { page, links: links.length });
+          source = links
+            .filter((l) => /\/read\//.test(l.url))
+            .map((l) => ({ url: l.url, title: clean(l.text) }));
+        } catch (e) {
+          audit('chapters harvest failed', {
+            page,
+            error: e instanceof Error ? e.message : String(e),
+          });
+        }
       }
-      // 采到一页先交出去，用户可以边读边等剩下几页
+
+      const fresh: Chapter[] = [];
+      for (const item of source) {
+        const url = ctx.abs(item.url);
+        if (!url || seen.has(url)) continue;
+        seen.add(url);
+        fresh.push({
+          title: item.title || `Chapter ${out.length + fresh.length + 1}`,
+          url,
+        });
+      }
+      if (!fresh.length) break;
+      out.push(...fresh);
       onProgress?.(out.slice());
-      if (links.length < 90) break;
+      if (urls.length && urls.length < 90) break;
+      if (!urls.length && source.length < 90) break;
     }
 
-    if (!out.length) throw new Error('目录为空，可能需要先在站点内完成验证');
+    if (!out.length) throw new Error('Empty chapter list');
+    audit('chapters done', { count: out.length });
     return out;
   },
 

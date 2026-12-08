@@ -6,7 +6,9 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
+import android.view.MotionEvent;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
@@ -429,29 +431,137 @@ public final class NativeAgg {
         WebView v = newWebView();
         addHidden(v);
         AtomicBoolean done = new AtomicBoolean(false);
+        AtomicBoolean started = new AtomicBoolean(false);
+        AtomicReference<String> pendingNav = new AtomicReference<>();
+        JSONArray results = new JSONArray();
+        int[] nextIndex = {0};
+
         Runnable finish = () -> {
             if (!done.compareAndSet(false, true)) return;
-            String js = "JSON.stringify(Array.from(document.querySelectorAll(" + JSONObject.quote(selector) + ")).slice(0," + limit + ").map(a=>({url:a.href||a.getAttribute('href')||'',text:(a.innerText||a.textContent||'').trim()})))";
-            v.evaluateJavascript(js, value -> {
-                try {
-                    String raw = unquote(value);
-                    JSONArray arr = new JSONArray(raw == null || raw.isEmpty() ? "[]" : raw);
-                    resolve(id, arr);
-                } catch (Exception e) {
-                    reject(id, e.getMessage());
-                } finally {
-                    cleanup(v);
-                }
-            });
+            resolve(id, results);
+            cleanup(v);
         };
+
         v.setWebViewClient(new WebViewClient() {
             @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (!started.get()) return false;
+                if (request.isForMainFrame()) {
+                    pendingNav.set(request.getUrl().toString());
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String u) {
+                if (!started.get()) return false;
+                pendingNav.set(u);
+                return true;
+            }
+
+            @Override
             public void onPageFinished(WebView view, String u) {
-                main.postDelayed(finish, 1500);
+                if (done.get() || !started.compareAndSet(false, true)) return;
+                main.postDelayed(() -> scanDirect(v, selector, limit, results, () -> {
+                    if (results.length() > 0) {
+                        finish.run();
+                    } else {
+                        clickNext(v, selector, limit, results, nextIndex, pendingNav, finish);
+                    }
+                }), 1800);
             }
         });
         v.loadUrl(url);
-        main.postDelayed(finish, 45_000);
+        main.postDelayed(finish, 120_000);
+    }
+
+    private void scanDirect(WebView v, String selector, int limit, JSONArray results, Runnable empty) {
+        String js = "JSON.stringify(Array.from(document.querySelectorAll(" + JSONObject.quote(selector) + ")).slice(0," + limit + ").map(a=>({url:a.href||a.getAttribute('href')||'',text:(a.innerText||a.textContent||'').trim()})))";
+        v.evaluateJavascript(js, value -> {
+            try {
+                JSONArray arr = new JSONArray(unquote(value));
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String u = o.optString("url", "");
+                    if (u != null && !u.isEmpty() && !u.startsWith("javascript:")) {
+                        JSONObject row = new JSONObject();
+                        row.put("url", u);
+                        row.put("text", o.optString("text", ""));
+                        results.put(row);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            empty.run();
+        });
+    }
+
+    private void clickNext(
+            WebView v,
+            String selector,
+            int limit,
+            JSONArray results,
+            int[] nextIndex,
+            AtomicReference<String> pendingNav,
+            Runnable finish) {
+        if (nextIndex[0] >= limit) {
+            finish.run();
+            return;
+        }
+        int index = nextIndex[0];
+        String js = "(function(){var el=document.querySelectorAll(" + JSONObject.quote(selector) + ")[" + index + "];"
+                + "if(!el)return null;el.scrollIntoView({block:'center'});"
+                + "var r=el.getBoundingClientRect();"
+                + "var k=window.devicePixelRatio||1;return JSON.stringify({x:Math.round((r.x+r.width/2)*k),y:Math.round((r.y+r.height/2)*k),text:(el.innerText||el.textContent||'').trim()});})()";
+        v.evaluateJavascript(js, value -> {
+            if (value == null || "null".equals(value)) {
+                finish.run();
+                return;
+            }
+            JSONObject info;
+            try {
+                info = new JSONObject(unquote(value));
+            } catch (Exception e) {
+                finish.run();
+                return;
+            }
+            float x = (float) info.optDouble("x", 0);
+            float y = (float) info.optDouble("y", 0);
+            String title = info.optString("text", "");
+            if (x <= 0 || y <= 0) {
+                nextIndex[0]++;
+                main.postDelayed(() -> clickNext(v, selector, limit, results, nextIndex, pendingNav, finish), 20);
+                return;
+            }
+            pendingNav.set(null);
+            long now = android.os.SystemClock.uptimeMillis();
+            MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0);
+            MotionEvent up = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, x, y, 0);
+            try {
+                v.dispatchTouchEvent(down);
+                v.dispatchTouchEvent(up);
+            } catch (Exception ignored) {
+            } finally {
+                down.recycle();
+                up.recycle();
+            }
+            main.postDelayed(() -> {
+                String nav = pendingNav.getAndSet(null);
+                if (nav != null && !nav.isEmpty() && !nav.startsWith("javascript:")) {
+                    try {
+                        JSONObject row = new JSONObject();
+                        row.put("url", nav);
+                        row.put("text", title);
+                        results.put(row);
+                    } catch (Exception ignored) {
+                    }
+                }
+                nextIndex[0]++;
+                main.postDelayed(() -> clickNext(v, selector, limit, results, nextIndex, pendingNav, finish), 30);
+            }, 140);
+        });
     }
 
     private void captureAsync(JSONArray args, String id) {
