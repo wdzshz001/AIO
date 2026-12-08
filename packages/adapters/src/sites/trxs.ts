@@ -1,4 +1,5 @@
 import { attr, clean, first, qs, qsa, text, toParagraphs } from '@agg/core';
+import { cleanNovelParagraphs } from '../textClean.ts';
 import type { BookDetail, BookRef, BookSection, Chapter, ChapterContent, Site } from '@agg/core';
 
 const BASE = 'https://www.trxs.cc';
@@ -162,7 +163,7 @@ const trxs: Site = {
     const doc = await ctx.doc(url);
     const title = text(qs(doc, '.read_chapterName h1')) || text(qs(doc, 'h1'));
     const body = first(doc, ['.read_chapterDetail', '.readContent', '#content']);
-    const paragraphs = trimBoilerplate(toParagraphs(body));
+    const paragraphs = cleanNovelParagraphs(trimBoilerplate(toParagraphs(body)));
     if (!paragraphs.length) throw new Error('本章正文解析失败');
 
     const content: ChapterContent = { title, paragraphs };

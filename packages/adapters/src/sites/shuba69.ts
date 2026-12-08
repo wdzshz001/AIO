@@ -1,4 +1,5 @@
 import { attr, clean, first, qs, qsa, text, toParagraphs } from '@agg/core';
+import { cleanNovelParagraphs } from '../textClean.ts';
 import type {
   BookDetail,
   BookRef,
@@ -353,7 +354,9 @@ const shuba69: Site = {
     // 该站正文在静态 HTML 里是被剥离的，必须真实渲染才能拿到
     const parse = (d: Document) => ({
       title: text(qs(d, '#nr_title')) || text(qs(d, 'h1')),
-      paragraphs: toParagraphs(first(d, ['#nr1', '#nr_body', '.nr_nr', '#content'])),
+      paragraphs: cleanNovelParagraphs(
+        toParagraphs(first(d, ['#nr1', '#nr_body', '.nr_nr', '#content'])),
+      ),
     });
 
     let doc = await ctx.doc(url, chapterNeedsRender ? { render: true } : undefined);

@@ -1,4 +1,5 @@
 import { clean, qs, qsa, text, toParagraphs } from '@agg/core';
+import { cleanNovelParagraphs } from '../textClean.ts';
 import type {
   BookDetail,
   BookRef,
@@ -205,13 +206,15 @@ export async function loadTtksCategory(
 function chapterParagraphs(doc: Document): string[] {
   const root = qs(doc, 'div.content');
   if (!root) return [];
-  return qsa(root, 'p')
-    .map((p) => cleanText(text(p)))
-    .filter((p) => {
-      if (!p) return false;
-      if (/^(loadAdv|記住本站|记住本站|追書|追书)/i.test(p)) return false;
-      return p.length > 1;
-    });
+  return cleanNovelParagraphs(
+    qsa(root, 'p')
+      .map((p) => cleanText(text(p)))
+      .filter((p) => {
+        if (!p) return false;
+        if (/^(loadAdv|記住本站|记住本站|追書|追书)/i.test(p)) return false;
+        return p.length > 1;
+      }),
+  );
 }
 
 async function chapterTtks(
