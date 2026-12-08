@@ -18,6 +18,7 @@ import { sourceGroups } from '../sourceGroups';
 import { contentCacheStats, clearContentCache } from '../contentCache';
 import type { SettingsSection } from '../settingsTypes';
 import { useSites } from '../sites';
+import { downloadLogText, getRecentLogText } from '../logger';
 
 type CtxFor = (siteId: string) => SiteCtx | null;
 
@@ -906,6 +907,8 @@ function AboutSettings({ onBack }: SectionProps) {
   const [copied, setCopied] = useState(false);
   const [updateMsg, setUpdateMsg] = useState('');
   const [hotBusy, setHotBusy] = useState(false);
+  const [logText, setLogText] = useState('');
+  const [logMessage, setLogMessage] = useState('');
 
   const checkUpdate = async () => {
     setHotBusy(true);
@@ -979,6 +982,38 @@ function AboutSettings({ onBack }: SectionProps) {
     `订阅错误 ${error ?? '无'}`,
   ].join('\n');
 
+  const fullLogText = () => `${diagnostics}\n========================================\n${getRecentLogText()}`;
+
+  const exportLog = () => {
+    const text = fullLogText();
+    setLogText(text);
+    downloadLogText(diagnostics);
+    setLogMessage(`已生成日志：${text.split('\n').length} 行，可复制后发送`);
+  };
+
+  const copyLog = async () => {
+    const text = fullLogText();
+    setLogText(text);
+    try {
+      await navigator.clipboard.writeText(text);
+      setLogMessage('日志已复制到剪贴板');
+    } catch {
+      try {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand('copy');
+        area.remove();
+        setLogMessage('日志已复制到剪贴板');
+      } catch {
+        setLogMessage('复制失败，请展开下方日志手动选择');
+      }
+    }
+  };
+
   return (
     <Shell title="关于" desc="版本与运行信息" onBack={onBack}>
       <Card title="应用">
@@ -1003,6 +1038,19 @@ function AboutSettings({ onBack }: SectionProps) {
           </button>
         </div>
         {updateMsg && <p className="muted small">{updateMsg}</p>}
+      </Card>
+
+      <Card title="诊断日志" desc="记录最近 10 分钟的换源、搜索、表单和异常事件">
+        <div className="settings-inline-actions">
+          <button className="ghost-btn" onClick={exportLog}>
+            导出最近 10 分钟日志
+          </button>
+          <button className="ghost-btn" onClick={() => void copyLog()}>
+            复制日志
+          </button>
+        </div>
+        {logMessage && <p className="muted small">{logMessage}</p>}
+        {logText && <pre className="diagnostics diagnostics-log">{logText}</pre>}
       </Card>
 
       <details className="settings-details">

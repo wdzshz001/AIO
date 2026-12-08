@@ -378,6 +378,17 @@ export async function findSourcesByTitle(
         const best = refs.length
           ? pickBestTitle(comparable, queryNames, { preferShorterName: true, threshold: 80 })
           : null;
+        (globalThis as { __aggLog?: (tag: string, message: string, data?: unknown) => void }).__aggLog?.(
+          'switch',
+          'site result',
+          {
+            site: site.id,
+            title,
+            refs: refs.length,
+            best: best?.score ?? null,
+            first: refs.slice(0, 3).map((r) => r.title),
+          },
+        );
         if (!best) {
           onUpdate?.(site.id, { status: 'empty' });
           continue;
@@ -386,6 +397,15 @@ export async function findSourcesByTitle(
         out.push({ siteId: site.id, url: ref.url, title: ref.title });
         onUpdate?.(site.id, { status: 'ok', ref });
       } catch (e) {
+        (globalThis as { __aggLog?: (tag: string, message: string, data?: unknown) => void }).__aggLog?.(
+          'switch',
+          'site error',
+          {
+            site: site.id,
+            title,
+            error: e instanceof Error ? e.message : String(e),
+          },
+        );
         onUpdate?.(site.id, {
           status: 'error',
           error: e instanceof Error ? e.message : String(e),

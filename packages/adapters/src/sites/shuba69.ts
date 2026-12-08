@@ -12,6 +12,14 @@ import type {
 
 const BASE = 'https://69shuba.tw';
 
+function audit(message: string, data?: unknown): void {
+  (globalThis as { __aggLog?: (tag: string, message: string, data?: unknown) => void }).__aggLog?.(
+    'shuba69',
+    message,
+    data,
+  );
+}
+
 /** 一旦发现该站正文必须渲染才拿得到，后续章节直接走渲染，省一次无效请求 */
 let chapterNeedsRender = false;
 
@@ -101,6 +109,7 @@ const shuba69: Site = {
   },
 
   async search(ctx, keyword) {
+    audit(`search start "${keyword}"`);
     // 69 书吧的搜索入口是 POST /search/，不是 /search/1?searchkey=
     let doc: Document;
     try {
@@ -110,7 +119,14 @@ const shuba69: Site = {
         { searchkey: keyword, searchtype: 'all' },
         { waitFor: 'table.list-item, .msgbox', timeoutMs: 30_000 },
       );
-    } catch {
+      audit('POST /search/ returned', {
+        rows: qsa(doc, 'table.list-item, .list-item').length,
+        title: doc.title,
+      });
+    } catch (e) {
+      audit('POST /search/ failed, fallback GET', {
+        error: e instanceof Error ? e.message : String(e),
+      });
       // 兼容旧版入口
       doc = await ctx.doc(
         `${BASE}/search/1?searchkey=${encodeURIComponent(keyword)}`,
@@ -135,6 +151,10 @@ const shuba69: Site = {
       });
     }
 
+    audit('search parsed', {
+      count: books.length,
+      titles: books.slice(0, 3).map((b) => b.title),
+    });
     return books;
   },
 

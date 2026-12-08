@@ -2387,6 +2387,23 @@ img {
 }
 
 .diagnostics {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.diagnostics-log {
+  max-height: 360px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev);
+  user-select: text;
+}
   background: var(--bg-elev);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -3063,6 +3080,23 @@ body {
 }
 
 .settings-details .diagnostics {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.diagnostics-log {
+  max-height: 360px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev);
+  user-select: text;
+}
   margin: 0 0 12px;
 }
 
