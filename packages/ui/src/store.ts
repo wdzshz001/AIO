@@ -1,4 +1,5 @@
 import type { Chapter, Site, SiteKind } from '@agg/core';
+import { toSimplified } from './chinese';
 
 export interface ShelfEntry {
   siteId: string;
@@ -23,8 +24,18 @@ export interface ShelfEntry {
   at: number;
 }
 
-export interface ReaderPrefs {
-  size: number;
+export interface FavoriteEntry {
+  siteId: string;
+  url?: string;
+  subjectId?: number;
+  title: string;
+  author?: string;
+  cover?: string;
+  kind?: SiteKind;
+  at: number;
+}
+
+export interface ReaderPrefs {  size: number;
   lineHeight: number;
   paragraphGap: number;
   pageWidth: number;
@@ -69,6 +80,7 @@ export interface PlaybackSettings {
 }
 
 const SHELF_KEY = 'agg.shelf.v1';
+const FAVORITES_KEY = 'agg.favorites.v1';
 const PREFS_KEY = 'agg.reader.v1';
 const SETTINGS_KEY = 'agg.settings.v1';
 const CHAPTERS_KEY = (bookUrl: string) => `agg.chapters.v3:${bookUrl}`;
@@ -260,13 +272,49 @@ function write(key: string, value: unknown): void {
   }
 }
 
-export function shelfKey(entry: Pick<ShelfEntry, 'url' | 'subjectId'>): string {
-  return entry.subjectId ? `bgm:${entry.subjectId}` : entry.url;
+function normalizeWorkTitle(value: string | undefined): string {
+  return toSimplified(value ?? '')
+    .toLowerCase()
+    .replace(/[\s《》〈〉「」『』（）()【】\[\]·:：,，.。!！?？_\-—–~～|/\\]/g, '');
+}
+
+/**
+ * 同一部作品在不同书源/条目之间共用的稳定键。
+ * 动画优先按 Bangumi 条目；小说/漫画按“类型 + 去标点书名”，
+ * 这样换源后进度、历史、收藏都归并到同一条，而不是按 URL 各留一份。
+ */
+export function shelfKey(
+  entry: Pick<ShelfEntry, 'url' | 'subjectId'> &
+    Partial<Pick<ShelfEntry, 'title' | 'author' | 'kind'>>,
+): string {
+  if (entry.subjectId) return `bgm:${entry.subjectId}`;
+  const title = normalizeWorkTitle(entry.title);
+  if (title) return `${entry.kind ?? 'novel'}:${title}`;
+  return entry.url;
+}
+
+export function favoriteKey(entry: Pick<FavoriteEntry, 'url' | 'subjectId' | 'title' | 'kind'>): string {
+  if (entry.subjectId) return `bgm:${entry.subjectId}`;
+  const title = normalizeWorkTitle(entry.title);
+  return title ? `${entry.kind ?? 'novel'}:${title}` : (entry.url ?? title);
 }
 
 export function loadShelf(): ShelfEntry[] {
   const list = read<ShelfEntry[]>(SHELF_KEY, []);
-  return Array.isArray(list) ? list : [];
+  if (!Array.isArray(list)) return [];
+  // 旧版按 URL 记录，同一本书换源后会留下多条；加载时按作品键合并到最新一条。
+  const map = new Map<string, ShelfEntry>();
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const key = shelfKey(entry);
+    const old = map.get(key);
+    if (!old || (entry.at ?? 0) >= (old.at ?? 0)) map.set(key, entry);
+  }
+  const deduped = [...map.values()].sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+  if (deduped.length !== list.length && !loadSettings().privacy.incognito) {
+    write(SHELF_KEY, deduped);
+  }
+  return deduped;
 }
 
 export function upsertShelf(entry: ShelfEntry): ShelfEntry[] {
@@ -307,14 +355,67 @@ export function clearShelf(): ShelfEntry[] {
 
 export function shelfEntryFor(
   entries: ShelfEntry[],
-  opts: { url?: string; subjectId?: number },
+  opts: { url?: string; subjectId?: number; title?: string; kind?: SiteKind },
 ): ShelfEntry | undefined {
   if (opts.subjectId) {
     const bySubject = entries.find((e) => e.subjectId === opts.subjectId);
     if (bySubject) return bySubject;
   }
+  if (opts.title) {
+    const key = shelfKey({
+      url: opts.url ?? '',
+      subjectId: opts.subjectId,
+      title: opts.title,
+      kind: opts.kind,
+    });
+    const byWork = entries.find((e) => shelfKey(e) === key);
+    if (byWork) return byWork;
+  }
   if (opts.url) return entries.find((e) => e.url === opts.url);
   return undefined;
+}
+
+export function loadFavorites(): FavoriteEntry[] {
+  const list = read<FavoriteEntry[]>(FAVORITES_KEY, []);
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((x) => x && typeof x === 'object' && typeof x.title === 'string')
+    .sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+}
+
+export function isFavorite(
+  entries: FavoriteEntry[],
+  opts: { title: string; kind?: SiteKind; url?: string; subjectId?: number },
+): boolean {
+  const key = favoriteKey({
+    title: opts.title,
+    kind: opts.kind,
+    url: opts.url,
+    subjectId: opts.subjectId,
+  });
+  return entries.some((e) => favoriteKey(e) === key);
+}
+
+export function toggleFavorite(entry: FavoriteEntry): FavoriteEntry[] {
+  const key = favoriteKey(entry);
+  const list = loadFavorites();
+  const exists = list.some((x) => favoriteKey(x) === key);
+  const next = exists
+    ? list.filter((x) => favoriteKey(x) !== key)
+    : [{ ...entry, at: Date.now() }, ...list].slice(0, 500);
+  write(FAVORITES_KEY, next);
+  return next;
+}
+
+export function removeFavorite(key: string): FavoriteEntry[] {
+  const next = loadFavorites().filter((x) => favoriteKey(x) !== key);
+  write(FAVORITES_KEY, next);
+  return next;
+}
+
+export function clearFavorites(): FavoriteEntry[] {
+  write(FAVORITES_KEY, []);
+  return [];
 }
 
 export function loadPrefs(): ReaderPrefs {
@@ -393,6 +494,7 @@ export function exportBackup(): string {
       settings: loadSettings(),
       reader: loadPrefs(),
       shelf: loadShelf(),
+      favorites: loadFavorites(),
     },
     null,
     2,
@@ -405,10 +507,12 @@ export function importBackup(text: string): boolean {
       settings?: AppSettings;
       reader?: ReaderPrefs;
       shelf?: ShelfEntry[];
+      favorites?: FavoriteEntry[];
     };
     if (data.settings) saveSettings({ ...DEFAULT_SETTINGS, ...data.settings });
     if (data.reader) savePrefs({ ...loadPrefs(), ...data.reader });
     if (Array.isArray(data.shelf)) write(SHELF_KEY, data.shelf.slice(0, 200));
+    if (Array.isArray(data.favorites)) write(FAVORITES_KEY, data.favorites.slice(0, 500));
     return true;
   } catch {
     return false;
@@ -426,8 +530,30 @@ export function cacheChapters(bookUrl: string, chapters: Chapter[]): void {
   write(CHAPTERS_KEY(bookUrl), { at: Date.now(), chapters });
 }
 
-export function formatTime(ts: number): string {
-  const d = new Date(ts);
+export function findChapterIndex(
+  chapters: Chapter[],
+  target: { url?: string; title?: string; sort?: string } | undefined,
+): number {
+  if (!target || !chapters.length) return -1;
+  if (target.url) {
+    const byUrl = chapters.findIndex((c) => c.url === target.url);
+    if (byUrl >= 0) return byUrl;
+  }
+  if (target.sort) {
+    const bySort = chapters.findIndex((c) => c.sort === target.sort);
+    if (bySort >= 0) return bySort;
+  }
+  const key = normalizeWorkTitle(target.title);
+  if (!key) return -1;
+  const exact = chapters.findIndex((c) => normalizeWorkTitle(c.title) === key);
+  if (exact >= 0) return exact;
+  return chapters.findIndex((c) => {
+    const k = normalizeWorkTitle(c.title);
+    return k.length > 3 && (k.includes(key) || key.includes(k));
+  });
+}
+
+export function formatTime(ts: number): string {  const d = new Date(ts);
   const now = new Date();
   const sameDay = d.toDateString() === now.toDateString();
   const pad = (n: number) => String(n).padStart(2, '0');

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { AppDef } from '@agg/core';
-import { formatDuration, formatTime, type ShelfEntry } from '../store';
+import { formatDuration, formatTime, favoriteKey, type FavoriteEntry, type ShelfEntry } from '../store';
 import { addSearchHistory, clearSearchHistory, loadSearchHistory } from '../searchHistory';
 import Cover from '../components/Cover';
 import { displayText } from '../chinese';
@@ -8,9 +8,13 @@ import { displayText } from '../chinese';
 interface Props {
   apps: AppDef[];
   shelf: ShelfEntry[];
+  favorites?: FavoriteEntry[];
   blurCovers?: boolean;
   onOpenApp: (appId: string) => void;
   onOpenEntry: (entry: ShelfEntry) => void;
+  onOpenFavorite?: (entry: FavoriteEntry) => void;
+  onRemoveFavorite?: (key: string) => void;
+  onOpenHistory?: () => void;
   onSearch: (query: string) => void;
 }
 
@@ -47,7 +51,7 @@ function chapterText(entry: ShelfEntry): string {
   return displayText(title);
 }
 
-export default function Launcher({ apps, shelf, blurCovers, onOpenApp, onOpenEntry, onSearch }: Props) {
+export default function Launcher({ apps, shelf, favorites = [], blurCovers, onOpenApp, onOpenEntry, onOpenFavorite, onRemoveFavorite, onOpenHistory, onSearch }: Props) {
   const [keyword, setKeyword] = useState('');
   const [history, setHistory] = useState<string[]>(() => loadSearchHistory());
   const [focused, setFocused] = useState(false);
@@ -167,6 +171,39 @@ export default function Launcher({ apps, shelf, blurCovers, onOpenApp, onOpenEnt
         </div>
       )}
 
+      {favorites.length > 0 && (
+        <section className="section favorite-section">
+          <div className="home-section-head">
+            <h2 className="section-title">收藏</h2>
+            <span className="muted small">{favorites.length} 部</span>
+          </div>
+          <div className="favorite-strip">
+            {favorites.slice(0, 12).map((item) => (
+              <div className="favorite-card-wrap" key={favoriteKey(item)}>
+                <button className="favorite-card" onClick={() => onOpenFavorite?.(item)}>
+                  <Cover
+                    src={item.cover}
+                    title={item.title}
+                    className={'recent-cover' + (blurCovers ? ' blurred' : '')}
+                  />
+                  <span className="recent-title">{displayText(item.title)}</span>
+                  <span className="recent-chapter">
+                    {item.kind === 'anime' || item.subjectId ? '动画' : item.kind === 'comic' ? '漫画' : '小说'}
+                  </span>
+                </button>
+                <button
+                  className="favorite-remove"
+                  title="取消收藏"
+                  onClick={() => onRemoveFavorite?.(favoriteKey(item))}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       <section className="section home-apps">
         <div className="home-section-head">
           <h2 className="section-title">开始探索</h2>
@@ -191,6 +228,11 @@ export default function Launcher({ apps, shelf, blurCovers, onOpenApp, onOpenEnt
         <section className="section recent-section">
           <div className="home-section-head">
             <h2 className="section-title">最近</h2>
+            {onOpenHistory && (
+              <button className="text-btn" onClick={onOpenHistory}>
+                全部历史 →
+              </button>
+            )}
           </div>
           <div className="recent-strip">
             {recent.map((item) => {

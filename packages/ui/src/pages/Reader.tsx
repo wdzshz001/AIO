@@ -43,6 +43,8 @@ interface Props {
   onContentReady?: () => void;
   /** 动画：返回条目页换源 */
   onSwitchSource?: () => void;
+  favorite?: boolean;
+  onToggleFavorite?: () => void;
 }
 
 const THEMES: { id: ReaderPrefs['theme']; name: string }[] = [
@@ -79,6 +81,14 @@ function RefreshIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" />
+    </svg>
+  );
+}
+
+function ListIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" />
     </svg>
   );
 }
@@ -146,6 +156,8 @@ export default function Reader({
   onAutoSwitch,
   onContentReady,
   onSwitchSource,
+  favorite = false,
+  onToggleFavorite,
 }: Props) {
   const { settings } = useSites();
   const [content, setContent] = useState<ChapterContent | null>(null);
@@ -153,6 +165,9 @@ export default function Reader({
   const [error, setError] = useState('');
   const [prefs, setPrefs] = useState<ReaderPrefs>(() => loadPrefs());
   const [fullscreen, setFullscreen] = useState(site.kind === 'comic');
+  const [dirOpen, setDirOpen] = useState(false);
+  const [dirFilter, setDirFilter] = useState('');
+  const dirListRef = useRef<HTMLDivElement>(null);
   const [videoUiVisible, setVideoUiVisible] = useState(false);
   const videoUiTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -172,6 +187,15 @@ export default function Reader({
 
   const chapter = chapters[index];
   const startAt = index === firstIndexRef.current ? initialPosition : undefined;
+  const filteredChapters = dirFilter.trim()
+    ? chapters.filter((c) => (c.title || '').toLowerCase().includes(dirFilter.trim().toLowerCase()))
+    : chapters;
+
+  useEffect(() => {
+    if (!dirOpen) return;
+    const current = dirListRef.current?.querySelector<HTMLElement>('.reader-dir-item.current');
+    current?.scrollIntoView({ block: 'center' });
+  }, [dirOpen, index]);
   const tr = (value: string | undefined | null) =>
     prefs.t2s ? toSimplified(value ?? '') : (value ?? '');
 
@@ -532,6 +556,16 @@ export default function Reader({
             <span className="reader-book">{tr(title)}</span>
             <span className="reader-chapter">{prettyTitle(tr(chapter?.title ?? ''))}</span>
           </div>
+          {onToggleFavorite && (
+            <button
+              className={'icon-btn favorite-btn' + (favorite ? ' active' : '')}
+              onClick={onToggleFavorite}
+              title={favorite ? '取消收藏' : '收藏'}
+              aria-label={favorite ? '取消收藏' : '收藏'}
+            >
+              {favorite ? '★' : '☆'}
+            </button>
+          )}
           {site.kind === 'comic' && (
             <button
               className="icon-btn fullscreen-btn"
@@ -540,6 +574,19 @@ export default function Reader({
               aria-label="全屏阅读"
             >
               <ExpandIcon />
+            </button>
+          )}
+          {site.kind === 'novel' && (
+            <button
+              className={'icon-btn' + (dirOpen ? ' active' : '')}
+              onClick={() => {
+                setDirFilter('');
+                setDirOpen((v) => !v);
+              }}
+              title="目录"
+              aria-label="目录"
+            >
+              <ListIcon />
             </button>
           )}
           {content?.video && !fullscreen && (
@@ -575,6 +622,50 @@ export default function Reader({
             Aa
           </button>
         </header>
+      )}
+
+      {dirOpen && site.kind === 'novel' && (
+        <div className="reader-dir-backdrop" onClick={() => setDirOpen(false)}>
+          <div className="reader-dir-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="reader-dir-head">
+              <div>
+                <h2>目录</h2>
+                <p>
+                  {index + 1} / {chapters.length}
+                </p>
+              </div>
+              <button className="icon-btn" onClick={() => setDirOpen(false)} title="关闭">
+                ×
+              </button>
+            </div>
+            <input
+              className="search-input"
+              placeholder="搜索章节"
+              value={dirFilter}
+              onChange={(e) => setDirFilter(e.target.value)}
+              autoFocus
+            />
+            <div className="reader-dir-list" ref={dirListRef}>
+              {filteredChapters.slice(0, 2000).map((c) => {
+                const i = chapters.indexOf(c);
+                return (
+                  <button
+                    key={`${c.url}:${i}`}
+                    className={'reader-dir-item' + (i === index ? ' current' : '')}
+                    onClick={() => {
+                      setDirOpen(false);
+                      if (i >= 0 && i !== index) onNavigate(i);
+                    }}
+                  >
+                    <span>{tr(c.title)}</span>
+                    {i === index && <span className="reader-dir-current">当前</span>}
+                  </button>
+                );
+              })}
+              {!filteredChapters.length && <p className="empty">没有匹配的章节。</p>}
+            </div>
+          </div>
+        </div>
       )}
 
       {fullscreen && (

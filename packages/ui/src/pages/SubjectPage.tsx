@@ -11,13 +11,16 @@ import { normalizeTitle } from '@agg/core';
 import Cover from '../components/Cover';
 import { displayText } from '../chinese';
 import { bridge } from '../bridge';
-import type { ShelfEntry } from '../store';
+import type { ShelfEntry, FavoriteEntry } from '../store';
+import { isFavorite } from '../store';
 
 interface Props {
   subjectId: number;
   sites: Site[];
   ctxFor: (siteId: string) => SiteCtx | null;
   shelf: ShelfEntry[];
+  favorites?: FavoriteEntry[];
+  onToggleFavorite?: (entry: FavoriteEntry) => void;
   onBack: () => void;
   onPlay: (candidate: SourceCandidate, episode: BangumiEpisode, subject: BangumiSubject) => void;
   /** 从播放页返回时自动打开该集的选源面板 */
@@ -61,6 +64,8 @@ export default function SubjectPage({
   sites,
   ctxFor,
   shelf,
+  favorites = [],
+  onToggleFavorite,
   onBack,
   onPlay,
   autoEpisodeSort,
@@ -412,9 +417,35 @@ export default function SubjectPage({
             <p className="muted">共 {episodes.length} 集</p>
           </div>
         </div>
-        <button className="icon-btn" onClick={() => setReloadKey((k) => k + 1)} title="刷新">
-          ↻
-        </button>
+        <div className="head-actions">
+          <button
+            className={
+              'icon-btn favorite-btn' +
+              (isFavorite(favorites, { title: subject.nameCn || subject.name, kind: 'anime', subjectId: subject.id })
+                ? ' active'
+                : '')
+            }
+            onClick={() =>
+              onToggleFavorite?.({
+                siteId: '',
+                subjectId: subject.id,
+                title: subject.nameCn || subject.name,
+                cover: subject.cover,
+                kind: 'anime',
+                at: Date.now(),
+              })
+            }
+            title="收藏"
+            aria-label="收藏"
+          >
+            {isFavorite(favorites, { title: subject.nameCn || subject.name, kind: 'anime', subjectId: subject.id })
+              ? '★'
+              : '☆'}
+          </button>
+          <button className="icon-btn" onClick={() => setReloadKey((k) => k + 1)} title="刷新">
+            ↻
+          </button>
+        </div>
       </header>
 
       <section className="book-hero subject-hero">

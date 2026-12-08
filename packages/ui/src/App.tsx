@@ -13,10 +13,17 @@ import { useSites } from './sites';
 import {
   cacheChapters,
   cachedChapters,
+  favoriteKey,
+  findChapterIndex,
+  isFavorite,
+  loadFavorites,
   loadShelf,
   patchShelf,
+  removeFavorite,
   shelfKey,
+  toggleFavorite,
   upsertShelf,
+  type FavoriteEntry,
   type ShelfEntry,
 } from './store';
 import Launcher from './pages/Launcher';
@@ -25,6 +32,7 @@ import BookPage from './pages/BookPage';
 import Reader from './pages/Reader';
 import SearchPage from './pages/SearchPage';
 import SubjectPage from './pages/SubjectPage';
+import HistoryPage from './pages/HistoryPage';
 import DiscoverPage from './pages/DiscoverPage';
 import ChannelPage from './pages/ChannelPage';
 import SettingsPage from './pages/SettingsPage';
@@ -38,6 +46,7 @@ export type Route =
   | { name: 'search'; query: string; category?: string }
   | { name: 'app'; appId: string }
   | { name: 'discover' }
+  | { name: 'history' }
   | { name: 'channels'; appId: string }
   | { name: 'settings' }
   | { name: 'settings-nsfw' }
@@ -65,7 +74,7 @@ function initialRoute(): Route {
   if (settings.startup.page === 'last') {
     try {
       const saved = JSON.parse(localStorage.getItem('agg.lastRoute.v1') || 'null') as Route | null;
-      if (saved && ['home', 'app', 'discover', 'channels', 'book', 'subject', 'search'].includes(saved.name)) return saved;
+      if (saved && ['home', 'app', 'discover', 'history', 'channels', 'book', 'subject', 'search'].includes(saved.name)) return saved;
     } catch {
       /* ignore */
     }
@@ -77,7 +86,7 @@ function initialRoute(): Route {
   return { name: 'home' };
 }
 
-const RESTORABLE_ROUTES = ['home', 'app', 'discover', 'channels', 'book', 'subject', 'search'];
+const RESTORABLE_ROUTES = ['home', 'app', 'discover', 'history', 'channels', 'book', 'subject', 'search'];
 
 function isRestorableRoute(value: unknown): value is Route {
   if (!value || typeof value !== 'object') return false;
@@ -188,6 +197,7 @@ function findTargetChapterIndex(list: Chapter[], title: string, fallback: number
 export default function App() {
   const [stack, setStack] = useState<Route[]>(() => initialStack());
   const [shelf, setShelf] = useState<ShelfEntry[]>(() => loadShelf());
+  const [favorites, setFavorites] = useState<FavoriteEntry[]>(() => loadFavorites());
   const [toast, setToast] = useState('');
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const autoNoticeRef = useRef('');
@@ -256,7 +266,7 @@ export default function App() {
 
   // 记录可恢复的页面
   useEffect(() => {
-    if (['home', 'app', 'discover', 'channels', 'book', 'subject', 'search'].includes(route.name)) {
+    if (['home', 'app', 'discover', 'history', 'channels', 'book', 'subject', 'search'].includes(route.name)) {
       localStorage.setItem('agg.lastRoute.v1', JSON.stringify(route));
     }
     // 保存整条返回栈；阅读器路由不落盘（内容/章节表太大，进度由书架负责）
@@ -319,7 +329,7 @@ export default function App() {
   }, [route.name, back]);
 
   const openEntry = useCallback(
-    (entry: ShelfEntry) => {
+    async (entry: ShelfEntry) => {
       if (entry.subjectId) {
         let sort = entry.chapter?.sort;
         // 旧版本书架可能没有 sort，从章节标题补一次，避免最近观看进动画不自动选源
@@ -338,9 +348,24 @@ export default function App() {
         });
         return;
       }
-      const cached = cachedChapters(entry.url);
-      if (cached?.length && entry.chapter?.url) {
-        const idx = cached.findIndex((c) => c.url === entry.chapter!.url);
+
+      const site = getSite(entry.siteId, sites);
+      const ctx = ctxFor(entry.siteId);
+      let chapters = cachedChapters(entry.url);
+      if ((!chapters || !chapters.length) && site && ctx) {
+        try {
+          const detail = await site.detail(ctx, entry.url);
+          chapters = detail.chapters;
+          if (!chapters.length && site.chapters) {
+            chapters = await site.chapters(ctx, entry.url);
+          }
+          if (chapters.length) cacheChapters(entry.url, chapters);
+        } catch {
+          chapters = null;
+        }
+      }
+      if (chapters?.length && entry.chapter) {
+        const idx = findChapterIndex(chapters, entry.chapter);
         if (idx >= 0) {
           push({
             name: 'read',
@@ -349,7 +374,7 @@ export default function App() {
             title: entry.title,
             author: entry.author,
             cover: entry.cover,
-            chapters: cached,
+            chapters,
             index: idx,
           });
           return;
@@ -357,8 +382,27 @@ export default function App() {
       }
       push({ name: 'book', siteId: entry.siteId, url: entry.url });
     },
+    [push, sites, ctxFor],
+  );
+
+  const onOpenFavorite = useCallback(
+    (entry: FavoriteEntry) => {
+      if (entry.subjectId) {
+        push({ name: 'subject', subjectId: entry.subjectId });
+      } else if (entry.url) {
+        push({ name: 'book', siteId: entry.siteId, url: entry.url });
+      }
+    },
     [push],
   );
+
+  const onToggleFavorite = useCallback((entry: FavoriteEntry) => {
+    setFavorites(toggleFavorite(entry));
+  }, []);
+
+  const onRemoveFavorite = useCallback((key: string) => {
+    setFavorites(removeFavorite(key));
+  }, []);
 
   let readerNode: ReactNode = null;
   if (route.name === 'read') {
@@ -368,7 +412,22 @@ export default function App() {
       readerNode = <div className="fatal">站点不存在</div>;
     } else {
     const entry = shelf.find((x) =>
-      route.subjectId ? x.subjectId === route.subjectId : x.url === route.bookUrl,
+      route.subjectId
+        ? x.subjectId === route.subjectId
+        : shelfKey({
+            url: x.url,
+            subjectId: x.subjectId,
+            title: x.title,
+            author: x.author,
+            kind: x.kind,
+          }) ===
+          shelfKey({
+            url: route.bookUrl,
+            subjectId: route.subjectId,
+            title: route.title,
+            author: route.author,
+            kind: site.kind,
+          }),
     );
     const sortOf = (chapter: Chapter | undefined): string | undefined => {
       if (!chapter) return undefined;
@@ -378,12 +437,17 @@ export default function App() {
       return sort.kind === 'unknown' ? undefined : formatEpisodeSort(sort);
     };
 
-    // 同一集换了源也能续播：优先按集号对齐，其次按章节 URL
+    // 同一集换了源也能续播：优先按集号对齐，其次按章节标题/URL 对齐
     const current = route.chapters[route.index];
     const currentSort = sortOf(current);
     const sameEpisode = route.subjectId
       ? !!entry?.chapter?.sort && entry.chapter.sort === currentSort
-      : entry?.chapter?.url === current?.url;
+      : !!entry?.chapter &&
+        !!current &&
+        (entry.chapter.url === current.url ||
+          chapterKey(entry.chapter.title) === chapterKey(current.title) ||
+          (chapterNumber(entry.chapter.title) != null &&
+            chapterNumber(entry.chapter.title) === chapterNumber(current.title)));
     const resume = sameEpisode ? entry?.position : undefined;
     const resumePage = sameEpisode ? entry?.page : undefined;
     const resumeScroll = sameEpisode ? entry?.scroll : undefined;
@@ -391,6 +455,9 @@ export default function App() {
     const key = shelfKey({
       url: route.bookUrl,
       subjectId: route.subjectId,
+      title: route.title,
+      author: route.author,
+      kind: site.kind,
     });
 
     const saveProgress = (index: number) => {
@@ -497,6 +564,24 @@ export default function App() {
               showToast(notice, 6000);
             }
           }}
+          favorite={isFavorite(favorites, {
+            title: route.subjectTitle ?? route.title,
+            kind: site.kind,
+            url: route.bookUrl,
+            subjectId: route.subjectId,
+          })}
+          onToggleFavorite={() =>
+            onToggleFavorite({
+              siteId: route.siteId,
+              url: route.bookUrl,
+              subjectId: route.subjectId,
+              title: route.subjectTitle ?? route.title,
+              author: route.author,
+              cover: route.subjectCover ?? route.cover,
+              kind: site.kind,
+              at: Date.now(),
+            })
+          }
         onPageProgress={(index, page, pageCount) => {
           const chapter = route.chapters[index];
           if (!chapter) return;
@@ -624,10 +709,23 @@ export default function App() {
           <Launcher
             apps={apps}
             shelf={visibleShelf}
+            favorites={favorites}
             blurCovers={settings.privacy.blurCovers}
             onOpenApp={(appId) => push({ name: 'app', appId })}
             onOpenEntry={openEntry}
+            onOpenFavorite={onOpenFavorite}
+            onRemoveFavorite={onRemoveFavorite}
+            onOpenHistory={() => push({ name: 'history' })}
             onSearch={(query) => push({ name: 'search', query, category: settings.searchCategory })}
+          />
+        )}
+
+        {pageRoute.name === 'history' && (
+          <HistoryPage
+            shelf={visibleShelf}
+            blurCovers={settings.privacy.blurCovers}
+            onOpenEntry={openEntry}
+            onBack={back}
           />
         )}
 
@@ -705,6 +803,8 @@ export default function App() {
             sites={sites}
             ctxFor={ctxFor}
             shelf={shelf}
+            favorites={favorites}
+            onToggleFavorite={onToggleFavorite}
             autoEpisodeSort={pageRoute.autoEpisodeSort}
             autoPlay={pageRoute.autoPlay}
             defaultPreferredSource={settings.preferredSource?.anime}
@@ -741,6 +841,8 @@ export default function App() {
                 sites={sites}
                 ctxFor={ctxFor}
                 onBack={back}
+                favorites={favorites}
+                onToggleFavorite={onToggleFavorite}
                 onSwitchSource={(siteId, url) => replace({ name: 'book', siteId, url })}
                 autoSwitch={pageRoute.autoSwitch}
                 onRead={(detail, chapters, index) =>

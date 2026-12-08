@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { BookDetail, Chapter, Site, SiteCtx } from '@agg/core';
 import { findSourcesByTitle } from '@agg/adapters';
 import Cover from '../components/Cover';
-import { cacheChapters, cachedChapters, loadPrefs, loadShelf } from '../store';
+import { cacheChapters, cachedChapters, findChapterIndex, isFavorite, loadPrefs, loadShelf, shelfEntryFor, type FavoriteEntry } from '../store';
 import { toSimplified } from '../chinese';
 
 interface Props {
@@ -14,6 +14,8 @@ interface Props {
   onBack: () => void;
   onSwitchSource: (siteId: string, url: string) => void;
   onRead: (detail: BookDetail, chapters: Chapter[], index: number) => void;
+  favorites?: FavoriteEntry[];
+  onToggleFavorite?: (entry: FavoriteEntry) => void;
   /** 从阅读页点“换源”返回详情页时，自动打开换源面板 */
   autoSwitch?: boolean;
 }
@@ -29,6 +31,8 @@ export default function BookPage({
   onBack,
   onSwitchSource,
   onRead,
+  favorites = [],
+  onToggleFavorite,
   autoSwitch = false,
 }: Props) {
   const [detail, setDetail] = useState<BookDetail | null>(null);
@@ -116,11 +120,31 @@ export default function BookPage({
   const startVerb = site.kind === 'anime' ? '开始观看' : '开始阅读';
 
   const progress = useMemo(() => {
-    const entry = loadShelf().find((x) => x.url === url);
+    const entry = shelfEntryFor(loadShelf(), {
+      url,
+      title: detail?.title,
+      kind: site.kind,
+    });
     if (!entry || !entry.chapter || !chapters) return null;
-    const idx = chapters.findIndex((c) => c.url === entry.chapter!.url);
+    const idx = findChapterIndex(chapters, entry.chapter);
     return idx >= 0 ? { index: idx, chapter: chapters[idx] } : null;
-  }, [url, chapters]);
+  }, [url, chapters, detail?.title, site.kind]);
+
+  const favorite =
+    !!detail &&
+    isFavorite(favorites, { title: detail.title, kind: site.kind, url });
+  const toggleFavorite = () => {
+    if (!detail) return;
+    onToggleFavorite?.({
+      siteId: site.id,
+      url,
+      title: detail.title,
+      author: detail.author,
+      cover: detail.cover,
+      kind: site.kind,
+      at: Date.now(),
+    });
+  };
 
   const filtered = useMemo(() => {
     if (!chapters) return [];
@@ -192,6 +216,15 @@ export default function BookPage({
           </div>
         </div>
         <div className="head-actions">
+          <button
+            className={'icon-btn favorite-btn' + (favorite ? ' active' : '')}
+            onClick={toggleFavorite}
+            disabled={!detail}
+            title={favorite ? '取消收藏' : '收藏'}
+            aria-label={favorite ? '取消收藏' : '收藏'}
+          >
+            {favorite ? '★' : '☆'}
+          </button>
           <button className="text-btn" onClick={openSwitch} disabled={!detail}>
             换源
           </button>
