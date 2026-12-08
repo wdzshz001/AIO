@@ -52,8 +52,8 @@ function requestDone<T>(req: IDBRequest<T>): Promise<T | null> {
 }
 
 export function contentCacheKey(siteId: string, url: string): string {
-  // v4：全小说源统一广告清洗（本站/追书/首发/求票等），旧缓存不再命中
-  return `v4|${siteId}|${url}`;
+  // v5：ttks“缓存原因/浏览器访问/海量小说在”组合广告清洗，旧缓存不再命中
+  return `v5|${siteId}|${url}`;
 }
 
 /**
