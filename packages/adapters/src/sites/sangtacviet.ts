@@ -169,8 +169,7 @@ async function fetchRead(
   ctx: SiteCtx,
   url: string,
   body = '',
-): Promise<StvReadResponse> {
-  const parts = bookParts(url);
+): Promise<StvReadResponse> {  const parts = bookParts(url);
   if (!parts || !parts.chapterId) throw new Error('SangTacViet：无法识别章节地址');
   const api =
     `${BASE}/index.php?bookid=${encodeURIComponent(parts.bookId)}` +
@@ -189,6 +188,49 @@ async function fetchRead(
     return JSON.parse(res.body) as StvReadResponse;
   } catch {
     throw new Error('SangTacViet：章节接口返回格式异常');
+  }
+}
+
+/**
+ * Android WebView/OkHttp 的请求指纹会被站点返回 4003/7。
+ * 在章节页自己的 WebView 上下文里 fetch 同一个 readchapter，只取 JSON 文本，
+ * 不读取、不解析章节 DOM，也不需要人工验证。
+ */
+async function fetchReadViaPage(ctx: SiteCtx, url: string): Promise<StvReadResponse> {
+  const parts = bookParts(url);
+  if (!parts || !parts.chapterId) throw new Error('SangTacViet：无法识别章节地址');
+  const api =
+    `${BASE}/index.php?bookid=${encodeURIComponent(parts.bookId)}` +
+    `&h=${encodeURIComponent(parts.host)}&c=${encodeURIComponent(parts.chapterId)}` +
+    '&ngmar=readc&sajax=readchapter&sty=1&exts=';
+  const script = `(async()=>{try{
+    const r=await fetch(${JSON.stringify(api)},{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'',credentials:'include'});
+    const t=await r.text();
+    document.documentElement.setAttribute('data-stv', btoa(unescape(encodeURIComponent(t))));
+  }catch(e){document.documentElement.setAttribute('data-stv','ERR'+btoa(unescape(encodeURIComponent(String(e)))));}})()`;
+  const html = await ctx.html(url, {
+    render: true,
+    script,
+    waitFor: 'html[data-stv]',
+    timeoutMs: 20_000,
+  });
+  const m = /data-stv="([A-Za-z0-9+/=]+)"/.exec(html);
+  if (!m) throw new Error('SangTacViet：页面内请求没有返回数据');
+  let raw = '';
+  try {
+    const bin = atob(m[1]);
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    raw = new TextDecoder().decode(bytes).replace(/^ERR/, '');
+  } catch {
+    throw new Error('SangTacViet：页面内返回数据解码失败');
+  }
+  if (!raw.trim().startsWith('{')) {
+    throw new Error(`SangTacViet：页面内请求失败（${raw.slice(0, 80)}）`);
+  }
+  try {
+    return JSON.parse(raw) as StvReadResponse;
+  } catch {
+    throw new Error('SangTacViet：页面内返回格式异常');
   }
 }
 
@@ -260,8 +302,19 @@ const site: Site = {
   async chapter(ctx, url): Promise<ChapterContent> {
     // 唯一请求：readchapter 的 data 已包含 <i t="原始中文">，不需要验证步骤，
     // 也不需要解析章节页 DOM。
-    const json = await fetchRead(ctx, url);
-    audit('read response', { code: json.code, err: json.err });
+    let json: StvReadResponse;
+    try {
+      json = await fetchRead(ctx, url);
+      audit('read response', { code: json.code, err: json.err });
+    } catch (e) {
+      json = { code: 'request-failed', err: e instanceof Error ? e.message : String(e) };
+      audit('read request failed', { err: json.err });
+    }
+    if (String(json.code) !== '0') {
+      // Android 侧 OkHttp 指纹被拦截时，改用章节页 WebView 上下文 fetch 同一接口
+      json = await fetchReadViaPage(ctx, url);
+      audit('read via page', { code: json.code, err: json.err });
+    }
     if (String(json.code) !== '0') {
       throw new Error(`SangTacViet：${errorText(json)}`);
     }
