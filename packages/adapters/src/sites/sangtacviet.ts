@@ -158,11 +158,6 @@ function extractChinese(html: string): string[] {
   return cleanNovelParagraphs(paragraphs);
 }
 
-function needsVerification(code: string | number | undefined, err?: string): boolean {
-  const text = String(code) + ' ' + (err ?? '');
-  return ['21', '7'].includes(String(code)) || /400[25]/.test(text);
-}
-
 function errorText(json: StvReadResponse): string {
   return clean(json.err || '') || '接口暂时不可用';
 }
@@ -204,6 +199,8 @@ const site: Site = {
   baseUrl: BASE,
   kind: 'novel',
   referer: BASE + '/',
+  // 源管理“验证”使用一个真实章节页，完成 Google 验证后 Cookie 复用到 readchapter
+  verifyUrl: `${BASE}/truyen/ciweimao/1/100511885/115498013/`,
 
   async home(ctx) {
     const doc = await ctx.doc(BASE + '/');
@@ -262,40 +259,24 @@ const site: Site = {
   },
 
   async chapter(ctx, url): Promise<ChapterContent> {
+    // 唯一关键请求：readchapter 返回的 data 里，<i t="原始中文"> 已包含中文。
     let json = await fetchRead(ctx, url);
     audit('read response', { code: json.code, err: json.err });
-    if (needsVerification(json.code, json.err)) {
-      const ok = await ctx.verify(url).catch(() => false);
-      audit('verify result', { ok });
-      if (!ok) {
-        throw new Error(
-          'SangTacViet：需要在验证窗口点击加载并完成 Google 验证，窗口自动关闭后重试',
-        );
-      }
+    // code 7 是站点 cookieenabled 检查，等 1.2 秒再重试一次即可
+    if (String(json.code) === '7') {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
       json = await fetchRead(ctx, url);
-      audit('read after verify', { code: json.code, err: json.err });
-      // 有些源对 rescan 请求返回 4005，换空 body 再试一次
-      if (String(json.code) !== '0') {
-        const retry = await fetchRead(ctx, url, '').catch(() => null);
-        if (retry) {
-          json = retry;
-          audit('read after empty-body retry', { code: json.code, err: json.err });
-        }
-      }
-      // code 7 是站点 cookieenabled 检查，验证后最多再等两秒重试
-      for (let i = 0; i < 2 && String(json.code) === '7'; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 1200));
-        json = await fetchRead(ctx, url);
-        audit('read after cookie retry', { try: i + 1, code: json.code, err: json.err });
-      }
+      audit('read after cookie retry', { code: json.code, err: json.err });
     }
     if (String(json.code) !== '0') {
-      throw new Error(`SangTacViet：${errorText(json)}`);
+      throw new Error(
+        `SangTacViet：请在“设置 → 源管理 → 验证”完成站点验证后再读本章（${errorText(json)}）`,
+      );
     }
     const paragraphs = extractChinese(json.data || '');
     audit('chapter parsed', { paragraphs: paragraphs.length });
     if (!paragraphs.length) {
-      throw new Error('SangTacViet：没有提取到中文正文');
+      throw new Error('SangTacViet：接口返回里没有提取到中文正文');
     }
     return {
       title: clean(json.chaptername || '正文'),

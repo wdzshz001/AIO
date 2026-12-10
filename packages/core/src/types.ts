@@ -267,6 +267,8 @@ export interface Site {
   /** 渲染时等待的选择器 */
   renderWait?: string;
   referer?: string;
+  /** 源管理“验证”按钮打开的地址；默认 baseUrl。章节阅读不会自动弹验证。 */
+  verifyUrl?: string;
   /** 数据源阶级，数字越小越优先（订阅里的 tier） */
   sourceTier?: number;
   /** 线路级阶级覆盖（订阅里的 channelTiers） */
