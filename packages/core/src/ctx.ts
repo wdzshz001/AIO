@@ -122,8 +122,8 @@ export function createCtx(bridge: HostBridge, site: Site): SiteCtx {
     return bridge.captureMedia(site.id, pageUrl, opts);
   }
 
-  async function verify(url: string): Promise<boolean> {
-    const ok = await bridge.verifySite(site.id, url);
+  async function verify(url: string, opts?: { waitForUser?: boolean }): Promise<boolean> {
+    const ok = await bridge.verifySite(site.id, url, opts);
     if (ok) cache.clear();
     return ok;
   }

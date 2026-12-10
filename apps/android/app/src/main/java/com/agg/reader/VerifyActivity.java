@@ -2,6 +2,10 @@ package com.agg.reader;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.LinearLayout;
 import android.webkit.CookieManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -21,8 +25,27 @@ public class VerifyActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(v, true);
         v.setWebViewClient(new WebViewClient());
-        setContentView(v);
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.addView(v, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        Button done = new Button(this);
+        done.setText("完成验证");
+        done.setGravity(Gravity.CENTER);
+        done.setOnClickListener(x -> {
+            setResult(RESULT_OK);
+            finish();
+        });
+        layout.addView(done, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        setContentView(layout);
         String url = getIntent().getStringExtra("url");
         v.loadUrl(url == null ? "about:blank" : url);
+    }
+
+    @Override
+    public void onBackPressed() {
+        setResult(RESULT_OK);
+        finish();
     }
 }

@@ -29,6 +29,7 @@ public class MainActivity extends Activity {
     private static final String APK_MIME = "application/vnd.android.package-archive";
     private FrameLayout root;
     private WebView webView;
+    private NativeAgg nativeAgg;
     private MediaProxy mediaProxy;
     private View customView;
     private WebChromeClient.CustomViewCallback customViewCallback;
@@ -80,7 +81,8 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
 
-        webView.addJavascriptInterface(new NativeAgg(this, webView, mediaProxy), "NativeAgg");
+        nativeAgg = new NativeAgg(this, webView, mediaProxy);
+        webView.addJavascriptInterface(nativeAgg, "NativeAgg");
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {

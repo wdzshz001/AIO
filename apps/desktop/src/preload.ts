@@ -11,7 +11,8 @@ contextBridge.exposeInMainWorld('agg', {
     ipcRenderer.invoke('agg:harvest', siteId, url, selector, limit),
   captureMedia: (siteId: string, url: string, opts?: unknown) =>
     ipcRenderer.invoke('agg:capture', siteId, url, opts),
-  verifySite: (siteId: string, url: string) => ipcRenderer.invoke('agg:verify', siteId, url),
+  verifySite: (siteId: string, url: string, opts?: { waitForUser?: boolean }) =>
+    ipcRenderer.invoke('agg:verify', siteId, url, opts),
   submitForm: (
     siteId: string,
     pageUrl: string,

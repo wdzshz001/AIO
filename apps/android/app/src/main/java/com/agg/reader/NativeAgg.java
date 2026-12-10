@@ -61,6 +61,9 @@ public final class NativeAgg {
     private static final String MUTE_MEDIA_JS =
             "(function(){var m=function(){try{document.querySelectorAll('video,audio').forEach(function(v){v.muted=true;v.volume=0;});}catch(e){}};"
                     + "m();setInterval(m,700);try{new MutationObserver(m).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}})()";
+    private static final int VERIFY_REQUEST = 0x9A01;
+    private String pendingVerifyId;
+
     static final String UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -107,6 +110,12 @@ public final class NativeAgg {
             args = new JSONArray(argsJson == null || argsJson.isEmpty() ? "[]" : argsJson);
         } catch (Exception e) {
             reject(id, "bad args: " + e.getMessage());
+            return;
+        }
+
+        if ("verifySite".equals(method)) {
+            final String verifyUrl = args.optString(1);
+            main.post(() -> openVerifyAndWait(verifyUrl, id));
             return;
         }
 
@@ -635,6 +644,30 @@ public final class NativeAgg {
         Intent i = new Intent(activity, VerifyActivity.class);
         i.putExtra("url", url);
         activity.startActivity(i);
+    }
+
+    private void openVerifyAndWait(String url, String id) {
+        if (url == null || url.isEmpty()) {
+            resolve(id, false);
+            return;
+        }
+        pendingVerifyId = id;
+        Intent i = new Intent(activity, VerifyActivity.class);
+        i.putExtra("url", url);
+        activity.startActivityForResult(i, VERIFY_REQUEST);
+        main.postDelayed(() -> {
+            if (pendingVerifyId != null && pendingVerifyId.equals(id)) {
+                pendingVerifyId = null;
+                resolve(id, false);
+            }
+        }, 300_000);
+    }
+
+    void onVerifyResult(int requestCode, int resultCode) {
+        if (requestCode != VERIFY_REQUEST) return;
+        String id = pendingVerifyId;
+        pendingVerifyId = null;
+        if (id != null) resolve(id, resultCode == Activity.RESULT_OK);
     }
 
     private WebView newWebView() {

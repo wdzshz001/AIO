@@ -848,7 +848,11 @@ async function captureMedia(
  * 打开可见窗口，让用户亲自过一次人机验证（Cloudflare Turnstile 等）。
  * 通过后 cf_clearance 会存进该站点的分区，之后隐藏窗口的请求也能复用。
  */
-async function verifySite(siteId: string, url: string): Promise<boolean> {
+async function verifySite(
+  siteId: string,
+  url: string,
+  opts: { waitForUser?: boolean } = {},
+): Promise<boolean> {
   const ses = siteSession(siteId);
   const win = new BrowserWindow({
     width: 1180,
@@ -857,7 +861,26 @@ async function verifySite(siteId: string, url: string): Promise<boolean> {
     webPreferences: { session: ses, contextIsolation: true, sandbox: true },
   });
   win.webContents.setUserAgent(UA);
+  win.setAlwaysOnTop(true, 'screen-saver');
+  win.show();
+  win.focus();
   await win.loadURL(url).catch(() => undefined);
+  if (opts.waitForUser) {
+    // 让用户自己完成验证并关闭窗口；部分站点没有可自动判断的标题/Cookie 变化
+    return await new Promise<boolean>((resolve) => {
+      let done = false;
+      const finish = (ok: boolean) => {
+        if (done) return;
+        done = true;
+        resolve(ok);
+      };
+      win.on('closed', () => finish(true));
+      setTimeout(() => {
+        if (!win.isDestroyed()) win.destroy();
+        finish(false);
+      }, 300_000);
+    });
+  }
 
   const started = Date.now();
   let hardBlockedSince = 0;
@@ -873,7 +896,7 @@ async function verifySite(siteId: string, url: string): Promise<boolean> {
       .catch(() => ({ title: '', text: '' }));
     const info = `${state.title}\n${state.text}`;
     const hardBlocked = /you have been blocked|Attention Required|cf-error-details|Ray ID|Access denied/i.test(info);
-    const challenge = /请稍候|Just a moment|Checking|安全验证|Verify you are human|Turnstile/i.test(info);
+    const challenge = /请稍候|Just a moment|Checking|安全验证|Verify you are human|Turnstile|Nhấp vào để tải chương|Đang tải nội dung|xác nhận để tiếp tục/i.test(info);
 
     if (hardBlocked) {
       // IP 级拦截不是验证码：给用户一点时间换网络/重开，但不要傻等 5 分钟
@@ -947,7 +970,7 @@ function registerIpc(): void {
       },
     ) => captureMedia(siteId, url, opts),
   );
-  ipcMain.handle('agg:verify', (_e, siteId: string, url: string) => verifySite(siteId, url));
+  ipcMain.handle('agg:verify', (_e, siteId: string, url: string, opts?: { waitForUser?: boolean }) => verifySite(siteId, url, opts));
   ipcMain.handle(
     'agg:submit',
     (

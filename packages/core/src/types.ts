@@ -155,7 +155,7 @@ export interface HostBridge {
    * 打开可见窗口让用户过一次人机验证（Cloudflare 等），
    * 通过后 cookie 存在站点分区里，后续请求即可复用。
    */
-  verifySite(siteId: string, url: string): Promise<boolean>;
+  verifySite(siteId: string, url: string, opts?: { waitForUser?: boolean }): Promise<boolean>;
   openWindow(siteId: string, url: string): Promise<void>;
   openExternal(url: string): Promise<void>;
 
@@ -211,7 +211,7 @@ export interface SiteCtx {
   /** 打开播放页并嗅探媒体地址 */
   capture(pageUrl: string, opts?: CaptureOpts): Promise<MediaCapture | null>;
   /** 弹可见窗口让用户过人机验证，成功后清空 HTML 缓存 */
-  verify(url: string): Promise<boolean>;
+  verify(url: string, opts?: { waitForUser?: boolean }): Promise<boolean>;
   /** 相对地址转绝对地址（基于站点 baseUrl） */
   abs(href: string | null | undefined): string | undefined;
   /** 清空该站点的 HTML 页面缓存（阅读页刷新用） */
