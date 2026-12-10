@@ -33,6 +33,10 @@ public class VerifyActivity extends Activity {
         done.setText("完成验证");
         done.setGravity(Gravity.CENTER);
         done.setOnClickListener(x -> {
+            // SangTacViet 用 cookieenabled 判断可写存储；验证完成时一并写入
+            CookieManager.getInstance().setCookie(
+                    "https://sangtacviet.pro", "cookieenabled=true; path=/");
+            CookieManager.getInstance().flush();
             setResult(RESULT_OK);
             finish();
         });
@@ -45,6 +49,9 @@ public class VerifyActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        CookieManager.getInstance().setCookie(
+                "https://sangtacviet.pro", "cookieenabled=true; path=/");
+        CookieManager.getInstance().flush();
         setResult(RESULT_OK);
         finish();
     }

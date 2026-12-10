@@ -268,6 +268,12 @@ const site: Site = {
       }
       json = await fetchRead(ctx, url);
       audit('read after verify', { code: json.code, err: json.err });
+      // code 7 是站点 cookieenabled 检查，验证后最多再等两秒重试
+      for (let i = 0; i < 2 && String(json.code) === '7'; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        json = await fetchRead(ctx, url);
+        audit('read after cookie retry', { try: i + 1, code: json.code, err: json.err });
+      }
     }
     if (String(json.code) !== '0') {
       throw new Error(`SangTacViet：${errorText(json)}`);

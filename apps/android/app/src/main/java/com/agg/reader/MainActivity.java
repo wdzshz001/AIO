@@ -38,6 +38,12 @@ public class MainActivity extends Activity {
     private BroadcastReceiver downloadReceiver;
 
     @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (nativeAgg != null) nativeAgg.onVerifyResult(requestCode, resultCode);
+    }
+
+    @Override
     @SuppressLint("SetJavaScriptEnabled")
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
