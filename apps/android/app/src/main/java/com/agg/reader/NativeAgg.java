@@ -301,10 +301,12 @@ public final class NativeAgg {
         long timeout = opts == null ? 45_000 : opts.optLong("timeoutMs", 45_000);
         String waitFor = opts == null ? "" : opts.optString("waitFor", "");
         boolean scroll = opts != null && opts.optBoolean("scroll", false);
+        String script = opts == null ? "" : opts.optString("script", "");
 
         WebView v = newWebView();
         addHidden(v);
         AtomicBoolean done = new AtomicBoolean(false);
+        AtomicBoolean scripted = new AtomicBoolean(false);
         final long deadline = System.currentTimeMillis() + timeout;
 
         Runnable finish = () -> {
@@ -316,15 +318,23 @@ public final class NativeAgg {
             @Override
             public void onPageFinished(WebView view, String u) {
                 if (done.get()) return;
-                if (waitFor != null && !waitFor.isEmpty()) {
-                    pollSelector(v, waitFor, deadline, () -> {
-                        if (scroll) doScroll(v, finish);
-                        else main.postDelayed(finish, 600);
-                    });
-                } else if (scroll) {
-                    doScroll(v, finish);
+                Runnable afterScript = () -> {
+                    if (waitFor != null && !waitFor.isEmpty()) {
+                        pollSelector(v, waitFor, deadline, () -> {
+                            if (scroll) doScroll(v, finish);
+                            else main.postDelayed(finish, 600);
+                        });
+                    } else if (scroll) {
+                        doScroll(v, finish);
+                    } else {
+                        main.postDelayed(finish, 900);
+                    }
+                };
+                if (script != null && !script.isEmpty()) {
+                    if (!scripted.compareAndSet(false, true)) return;
+                    v.evaluateJavascript(script, ignored -> main.postDelayed(afterScript, 3500));
                 } else {
-                    main.postDelayed(finish, 900);
+                    afterScript.run();
                 }
             }
 

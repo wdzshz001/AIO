@@ -350,7 +350,7 @@ async function waitForPage(
 async function renderHtml(
   siteId: string,
   url: string,
-  opts: { waitFor?: string; timeoutMs?: number; scroll?: boolean } = {},
+  opts: { waitFor?: string; timeoutMs?: number; scroll?: boolean; script?: string } = {},
 ): Promise<{ url: string; status: number; html: string }> {
   const win = new BrowserWindow({
     show: false,
@@ -405,6 +405,11 @@ async function renderHtml(
           })()`,
         )
         .catch(() => undefined);
+    }
+
+    if (opts.script) {
+      await win.webContents.executeJavaScript(opts.script).catch(() => undefined);
+      await delay(3500);
     }
 
     const html = await waitForPage(win, opts);
@@ -944,7 +949,7 @@ function registerIpc(): void {
   );
   ipcMain.handle(
     'agg:render',
-    (_e, siteId: string, url: string, opts?: { waitFor?: string; timeoutMs?: number; scroll?: boolean }) =>
+    (_e, siteId: string, url: string, opts?: { waitFor?: string; timeoutMs?: number; scroll?: boolean; script?: string }) =>
       renderHtml(siteId, url, opts),
   );
   ipcMain.handle('agg:open', (_e, siteId: string, url: string) => {

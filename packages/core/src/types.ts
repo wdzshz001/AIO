@@ -115,6 +115,8 @@ export interface RenderOpts {
   timeoutMs?: number;
   /** 渲染前先滚动到底，触发懒加载 */
   scroll?: boolean;
+  /** 页面完成加载后执行的 JS */
+  script?: string;
 }
 
 /**
@@ -227,6 +229,8 @@ export interface DocOpts {
   waitFor?: string;
   /** 渲染超时，默认 45 秒 */
   timeoutMs?: number;
+  /** 渲染完成后在页面执行 JS（用于触发站点自己的请求） */
+  script?: string;
 }
 
 export interface FormOpts {

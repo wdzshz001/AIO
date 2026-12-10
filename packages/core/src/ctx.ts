@@ -42,6 +42,7 @@ export function createCtx(bridge: HostBridge, site: Site): SiteCtx {
       (opts.render ? 'R|' : 'F|') +
       (opts.scroll ? 'S|' : '') +
       (opts.waitFor ?? site.renderWait ?? '') +
+      (opts.script ? '|S:' + opts.script : '') +
       '|' +
       url;
     const hit = cache.get(key);
@@ -62,6 +63,7 @@ export function createCtx(bridge: HostBridge, site: Site): SiteCtx {
         waitFor: opts.waitFor ?? site.renderWait,
         timeoutMs: opts.timeoutMs ?? 45_000,
         scroll: opts.scroll,
+        script: opts.script,
       });
       if (looksBlocked(res.html, res.status)) {
         throw new Error(`${site.name}：页面被安全校验拦截，请先打开站点完成验证`);

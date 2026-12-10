@@ -22,6 +22,9 @@ import { proxyImage } from '../image.ts';
  */
 
 const BASE = 'https://sangtacviet.pro';
+// 站点会拒绝 App 默认的 Chrome/131 UA，使用当前浏览器版本才能直接读 API
+const STV_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
 
 function audit(message: string, data?: unknown): void {
   (globalThis as { __aggLog?: (tag: string, message: string, data?: unknown) => void }).__aggLog?.(
@@ -177,9 +180,7 @@ async function fetchRead(
     method: 'POST',
     headers: {
       referer: url,
-      origin: BASE,
-      accept: 'application/json, text/plain, */*',
-      'x-requested-with': 'XMLHttpRequest',
+      'user-agent': STV_UA,
       'content-type': 'application/x-www-form-urlencoded',
     },
     body,
@@ -259,16 +260,8 @@ const site: Site = {
   async chapter(ctx, url): Promise<ChapterContent> {
     // 唯一请求：readchapter 的 data 已包含 <i t="原始中文">，不需要验证步骤，
     // 也不需要解析章节页 DOM。
-    let json = await fetchRead(ctx, url);
+    const json = await fetchRead(ctx, url);
     audit('read response', { code: json.code, err: json.err });
-    // 站点对“强制重新抓源”的 rescan 请求可能返回 4005；缓存章节用空 body 即可。
-    if (String(json.code) !== '0') {
-      const retry = await fetchRead(ctx, url, 'rescan=true&k=').catch(() => null);
-      if (retry) {
-        json = retry;
-        audit('read after rescan retry', { code: json.code, err: json.err });
-      }
-    }
     if (String(json.code) !== '0') {
       throw new Error(`SangTacViet：${errorText(json)}`);
     }
