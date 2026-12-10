@@ -382,7 +382,7 @@ function SourceManager({ onBack, ctxFor }: SectionProps) {
                       <button
                         className="text-btn"
                         onClick={() =>
-                          ctxFor(site.id)?.verify(site.verifyUrl || site.referer || site.baseUrl).catch(() => undefined)
+                          ctxFor(site.id)?.verify(site.referer || site.baseUrl).catch(() => undefined)
                         }
                       >
                         验证

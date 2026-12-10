@@ -165,7 +165,7 @@ function errorText(json: StvReadResponse): string {
 async function fetchRead(
   ctx: SiteCtx,
   url: string,
-  body = 'rescan=true&k=',
+  body = '',
 ): Promise<StvReadResponse> {
   const parts = bookParts(url);
   if (!parts || !parts.chapterId) throw new Error('SangTacViet：无法识别章节地址');
@@ -199,8 +199,6 @@ const site: Site = {
   baseUrl: BASE,
   kind: 'novel',
   referer: BASE + '/',
-  // 源管理“验证”使用一个真实章节页，完成 Google 验证后 Cookie 复用到 readchapter
-  verifyUrl: `${BASE}/truyen/ciweimao/1/100511885/115498013/`,
 
   async home(ctx) {
     const doc = await ctx.doc(BASE + '/');
@@ -259,19 +257,20 @@ const site: Site = {
   },
 
   async chapter(ctx, url): Promise<ChapterContent> {
-    // 唯一关键请求：readchapter 返回的 data 里，<i t="原始中文"> 已包含中文。
+    // 唯一请求：readchapter 的 data 已包含 <i t="原始中文">，不需要验证步骤，
+    // 也不需要解析章节页 DOM。
     let json = await fetchRead(ctx, url);
     audit('read response', { code: json.code, err: json.err });
-    // code 7 是站点 cookieenabled 检查，等 1.2 秒再重试一次即可
-    if (String(json.code) === '7') {
-      await new Promise((resolve) => setTimeout(resolve, 1200));
-      json = await fetchRead(ctx, url);
-      audit('read after cookie retry', { code: json.code, err: json.err });
+    // 站点对“强制重新抓源”的 rescan 请求可能返回 4005；缓存章节用空 body 即可。
+    if (String(json.code) !== '0') {
+      const retry = await fetchRead(ctx, url, 'rescan=true&k=').catch(() => null);
+      if (retry) {
+        json = retry;
+        audit('read after rescan retry', { code: json.code, err: json.err });
+      }
     }
     if (String(json.code) !== '0') {
-      throw new Error(
-        `SangTacViet：请在“设置 → 源管理 → 验证”完成站点验证后再读本章（${errorText(json)}）`,
-      );
+      throw new Error(`SangTacViet：${errorText(json)}`);
     }
     const paragraphs = extractChinese(json.data || '');
     audit('chapter parsed', { paragraphs: paragraphs.length });
