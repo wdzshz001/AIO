@@ -1,5 +1,5 @@
 import type { Chapter, Site, SiteKind } from '@agg/core';
-import { toSimplified } from './chinese';
+import { toSimplified } from './simplified.ts';
 
 export interface ShelfEntry {
   siteId: string;
