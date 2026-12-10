@@ -167,7 +167,11 @@ function errorText(json: StvReadResponse): string {
   return clean(json.err || '') || '接口暂时不可用';
 }
 
-async function fetchRead(ctx: SiteCtx, url: string): Promise<StvReadResponse> {
+async function fetchRead(
+  ctx: SiteCtx,
+  url: string,
+  body = 'rescan=true&k=',
+): Promise<StvReadResponse> {
   const parts = bookParts(url);
   if (!parts || !parts.chapterId) throw new Error('SangTacViet：无法识别章节地址');
   const api =
@@ -178,10 +182,12 @@ async function fetchRead(ctx: SiteCtx, url: string): Promise<StvReadResponse> {
     method: 'POST',
     headers: {
       referer: url,
+      origin: BASE,
+      accept: 'application/json, text/plain, */*',
       'x-requested-with': 'XMLHttpRequest',
       'content-type': 'application/x-www-form-urlencoded',
     },
-    body: 'rescan=true&k=',
+    body,
   });
   try {
     return JSON.parse(res.body) as StvReadResponse;
@@ -268,6 +274,14 @@ const site: Site = {
       }
       json = await fetchRead(ctx, url);
       audit('read after verify', { code: json.code, err: json.err });
+      // 有些源对 rescan 请求返回 4005，换空 body 再试一次
+      if (String(json.code) !== '0') {
+        const retry = await fetchRead(ctx, url, '').catch(() => null);
+        if (retry) {
+          json = retry;
+          audit('read after empty-body retry', { code: json.code, err: json.err });
+        }
+      }
       // code 7 是站点 cookieenabled 检查，验证后最多再等两秒重试
       for (let i = 0; i < 2 && String(json.code) === '7'; i++) {
         await new Promise((resolve) => setTimeout(resolve, 1200));
