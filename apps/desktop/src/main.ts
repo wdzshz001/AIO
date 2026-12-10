@@ -75,7 +75,7 @@ function rewritePlaylist(
 }
 
 const UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
 
 const DEV = !!process.env.AGG_DEV;
 /** electron-builder portable 会注入这个变量；数据放在 EXE 同级的 data/，换机可整体带走 */

@@ -24,7 +24,7 @@ import { proxyImage } from '../image.ts';
 const BASE = 'https://sangtacviet.pro';
 // 站点会拒绝 App 默认的 Chrome/131 UA，使用当前浏览器版本才能直接读 API
 const STV_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
+  'Mozilla/5.0 (Linux; Android 13; 23013RK75C Build/TKQ1.220905.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/158.0.8127.92 Mobile Safari/537.36';
 
 function audit(message: string, data?: unknown): void {
   (globalThis as { __aggLog?: (tag: string, message: string, data?: unknown) => void }).__aggLog?.(
@@ -180,6 +180,13 @@ async function fetchRead(
     headers: {
       referer: url,
       'user-agent': STV_UA,
+      'accept-language': 'zh-CN,zh;q=0.9,vi;q=0.8,en;q=0.7',
+      'sec-ch-ua': '"Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158"',
+      'sec-ch-ua-mobile': '?1',
+      'sec-ch-ua-platform': '"Android"',
+      'sec-fetch-site': 'same-origin',
+      'sec-fetch-mode': 'cors',
+      'sec-fetch-dest': 'empty',
       'content-type': 'application/x-www-form-urlencoded',
     },
     body,
@@ -302,19 +309,8 @@ const site: Site = {
   async chapter(ctx, url): Promise<ChapterContent> {
     // 唯一请求：readchapter 的 data 已包含 <i t="原始中文">，不需要验证步骤，
     // 也不需要解析章节页 DOM。
-    let json: StvReadResponse;
-    try {
-      json = await fetchRead(ctx, url);
-      audit('read response', { code: json.code, err: json.err });
-    } catch (e) {
-      json = { code: 'request-failed', err: e instanceof Error ? e.message : String(e) };
-      audit('read request failed', { err: json.err });
-    }
-    if (String(json.code) !== '0') {
-      // Android 侧 OkHttp 指纹被拦截时，改用章节页 WebView 上下文 fetch 同一接口
-      json = await fetchReadViaPage(ctx, url);
-      audit('read via page', { code: json.code, err: json.err });
-    }
+    const json = await fetchRead(ctx, url);
+    audit('read response', { code: json.code, err: json.err });
     if (String(json.code) !== '0') {
       throw new Error(`SangTacViet：${errorText(json)}`);
     }
