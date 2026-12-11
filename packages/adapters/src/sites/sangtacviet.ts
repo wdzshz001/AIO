@@ -29,7 +29,12 @@ import { proxyImage } from '../image.ts';
 
 const BASE = 'https://sangtacviet.pro';
 /** 官方 v8 书源的多域名轮换；某域名被风控时换下一个出口 */
-const DOMAINS = ['sangtacviet.pro', 'sangtacviet.com', 'sangtacviet.vip', 'sangtacviet.app'];
+const DOMAINS = [
+  'sangtacviet.pro',
+  'sangtacviet.com',
+  'sangtacviet.xyz',
+  'dns1.stv-appdomain-00000001.org',
+];
 /** 站点 code:7 要求客户端证明可写 cookie；官方 v8 书源全程带这组基础 Cookie */
 const BASE_CK = 'lang=zh; transmode=name; foreignlang=vi; cookieenabled=true';
 const APP_PACKAGE = 'com.sangtacviet.mobilereader';
@@ -186,6 +191,8 @@ function errorText(json: StvReadResponse | null): string {
   const err = clean(json?.err || '');
   const suffix = err ? `（${err}）` : '';
   if (code === '10002') return '章节密钥已失效，请重新打开本章' + suffix;
+  if (code === '7') return '站点要求重新建立会话' + suffix;
+  if (code === '5') return '站点会话校验失败，请重试' + suffix;
   if (code === '1') return '站点拒绝了当前客户端标识' + suffix;
   return err || `接口暂时不可用（code ${code || '?'}）`;
 }
@@ -204,7 +211,31 @@ function serializeRead<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /** 疑似会话/风控状态的状态码，值得换域名 fresh grant 重试 */
-const RETRY_CODES = new Set(['10002', '7', '4002', '4005', '4008', '21']);
+const RETRY_CODES = new Set(['10002', '7', '5', '4002', '4005', '4008', '21', '2']);
+
+/** 直连被出口 IP 风控时，页面会话通道更可信；成功后本会话锁定，跳过必失败的直连 */
+let preferPageChannel = false;
+
+function pageBridge():
+  | ((pageUrl: string, script: string, timeoutMs?: number) => Promise<{ status: number; html: string }>)
+  | null {
+  const agg = (
+    globalThis as {
+      agg?: {
+        pageEval?: (
+          siteId: string,
+          pageUrl: string,
+          script: string,
+          timeoutMs?: number,
+        ) => Promise<{ status: number; html: string }>;
+      };
+    }
+  ).agg;
+  const fn = agg?.pageEval;
+  return typeof fn === 'function'
+    ? (pageUrl, script, timeoutMs) => fn('sangtacviet', pageUrl, script, timeoutMs)
+    : null;
+}
 
 /** 把基础 Cookie 写进平台 CookieManager（Android 桥接，桌面端为空操作） */
 async function ensureBaseCookies(domain: string): Promise<void> {
@@ -221,29 +252,116 @@ async function ensureBaseCookies(domain: string): Promise<void> {
 }
 
 /**
- * 串行执行读章事务；遇到瞬时风控码（尤其 code:7「要求 cookieenabled/reload」）时
- * 按官方 v8 书源的做法切换镜像域名，每个域名重新写基础 Cookie + fresh grant。
+ * 官方 v8 书源的「页面内同步 XHR」通道：在隐藏 WebView 的真实章节页里发请求。
+ * 页面由站点自己的脚本初始化会话（cookieenabled / PHPSESSID / token），
+ * 请求带同源 Referer/Origin 与浏览器 TLS 指纹，可绕开对 OkHttp 直连出口的风控。
+ * 只调 grantcontext 与 readchapter，返回原始 JSON，仍由 extractChinese 提取中文。
+ */
+function pageScript(spec: { host: string; bookId: string; chapterId: string }): string {
+  const h = JSON.stringify(spec.host);
+  const b = JSON.stringify(spec.bookId);
+  const c = JSON.stringify(spec.chapterId);
+  return `(function(){
+try{
+  var H=${h},B=${b},C=${c};
+  try{document.cookie='cookieenabled=true; path=/';}catch(e0){}
+  function G(u){
+    var x=new XMLHttpRequest();x.open('GET',u,false);
+    x.setRequestHeader('x-stv-transport','app');
+    x.setRequestHeader('x-requested-with','com.sangtacviet.mobilereader');
+    x.send();return x.responseText||'';
+  }
+  var ctx=G('/io/grantcontext/context?hostid='+H+'&bookid='+B);
+  if(ctx.length<1000)return 'AGGERR|grant '+ctx.length;
+  var k='',pa=window.app,pc=window.Capacitor;
+  try{
+    window.Capacitor={Plugins:{Http:{get:function(){return Promise.resolve({})}}},Platform:'android',isNativePlatform:function(){return true}};
+    window.app={reader:{},net:{evalCookie:function(){}}};
+    var ev=eval(ctx);
+    k=(ev&&typeof ev==='string'&&ev.length>10)?ev:String(window.app.reader.chapterkey||'');
+  }catch(e){return 'AGGERR|eval '+e}
+  finally{window.app=pa;window.Capacitor=pc;}
+  if(k.length<10)return 'AGGERR|key '+k.length;
+  return G('/index.php?sajax=readchapter&h='+H+'&bookid='+B+'&c='+C+'&key='+encodeURIComponent(k));
+}catch(e){return 'AGGERR|'+e}
+})()`;
+}
+
+async function fetchReadViaPage(url: string, domain: string): Promise<StvReadResponse> {
+  const bridge = pageBridge();
+  if (!bridge) throw new Error('SangTacViet：页面通道不可用');
+  const parts = bookParts(url);
+  if (!parts || !parts.chapterId) throw new Error('SangTacViet：无法识别章节地址');
+  const spec = { host: parts.host, bookId: parts.bookId, chapterId: parts.chapterId };
+  const origin = `https://${domain}`;
+  const page = `${origin}/truyen/${spec.host}/1/${spec.bookId}/${spec.chapterId}/`;
+  const tag = `${domain}|page|${spec.host}/${spec.bookId}/${spec.chapterId}`;
+  audit('page channel start', { tag });
+  const res = await withTimeout(bridge(page, pageScript(spec), 30_000), 35_000, '页面通道');
+  const raw = (res.html || '').replace(/^\uFEFF/, '').trim();
+  audit('page channel raw', { tag, status: res.status, len: raw.length });
+  if (raw.startsWith('AGGERR|') || raw.length < 200) {
+    throw new Error(`SangTacViet：页面通道无有效返回（${raw.slice(0, 80)}）`);
+  }
+  const start = raw.indexOf('{');
+  try {
+    return JSON.parse(start >= 0 ? raw.slice(start) : raw) as StvReadResponse;
+  } catch {
+    throw new Error('SangTacViet：页面通道返回格式异常');
+  }
+}
+
+/**
+ * 串行执行读章事务。每个域名先走 OkHttp 直连；非 0（尤其 code:7「要求
+ * cookieenabled/reload」、code:5/4003）时改走页面会话通道，再不行才换镜像域名。
+ * 页面通道成功后本会话锁定，后续章节直接进入该通道，省掉必失败的直连。
  */
 async function fetchReadSerialized(ctx: SiteCtx, url: string): Promise<StvReadResponse> {
   return serializeRead(async () => {
     let last: StvReadResponse | null = null;
     let lastError = '';
+    const canPage = pageBridge() !== null;
     for (let i = 0; i < DOMAINS.length; i++) {
       const domain = DOMAINS[i];
       await ensureBaseCookies(domain);
-      let json: StvReadResponse;
-      try {
-        json = await fetchRead(ctx, url, domain);
-      } catch (e) {
-        lastError = e instanceof Error ? e.message : String(e);
-        audit('domain read error', { domain, error: lastError });
-        continue;
+
+      const attempt = async (viaPage: boolean): Promise<StvReadResponse | null> => {
+        try {
+          const json = viaPage
+            ? await fetchReadViaPage(url, domain)
+            : await fetchRead(ctx, url, domain);
+          audit('read response', {
+            code: json.code,
+            err: json.err,
+            domain,
+            attempt: i,
+            via: viaPage ? 'page' : 'direct',
+          });
+          return json;
+        } catch (e) {
+          lastError = e instanceof Error ? e.message : String(e);
+          audit('domain read error', { domain, via: viaPage ? 'page' : 'direct', error: lastError });
+          return null;
+        }
+      };
+
+      let json: StvReadResponse | null = null;
+      if (!preferPageChannel) json = await attempt(false);
+      if (json && String(json.code) === '0') return json;
+      if (json) last = json;
+      if (json && !RETRY_CODES.has(String(json.code))) break;
+
+      if (canPage) {
+        audit('switch to page channel', { domain, code: json?.code });
+        const paged = await attempt(true);
+        if (paged && String(paged.code) === '0') {
+          preferPageChannel = true;
+          return paged;
+        }
+        if (paged) last = paged;
+        if (paged && !RETRY_CODES.has(String(paged.code))) break;
       }
-      audit('read response', { code: json.code, err: json.err, domain, attempt: i });
-      if (String(json.code) === '0') return json;
-      last = json;
-      if (!RETRY_CODES.has(String(json.code))) break;
-      audit('retry on next domain', { code: json.code, domain });
+      audit('retry on next domain', { code: json?.code ?? last?.code, domain });
     }
     throw new Error(
       last ? `SangTacViet：${errorText(last)}` : lastError || 'SangTacViet：接口暂时不可用',

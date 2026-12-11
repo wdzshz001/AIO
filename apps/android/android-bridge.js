@@ -87,6 +87,10 @@
     setSiteCookie: function (siteId, url, cookie) {
       return call('setSiteCookie', [siteId, url, cookie]);
     },
+    // 在隐藏 WebView 的真实页面里执行 JS 并回传脚本返回值（页面会话内同源请求）
+    pageEval: function (siteId, pageUrl, script, timeoutMs) {
+      return call('pageEval', [siteId, pageUrl, script, timeoutMs || 30000]);
+    },
     appInfo: function () {
       return call('appInfo', []);
     },

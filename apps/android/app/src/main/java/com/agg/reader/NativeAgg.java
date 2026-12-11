@@ -120,12 +120,14 @@ public final class NativeAgg {
         }
 
         if ("renderHtml".equals(method) || "harvestLinks".equals(method)
-                || "captureMedia".equals(method) || "submitForm".equals(method)) {
+                || "captureMedia".equals(method) || "submitForm".equals(method)
+                || "pageEval".equals(method)) {
             main.post(() -> {
                 try {
                     if ("renderHtml".equals(method)) renderAsync(args, id);
                     else if ("harvestLinks".equals(method)) harvestAsync(args, id);
                     else if ("submitForm".equals(method)) submitFormAsync(args, id);
+                    else if ("pageEval".equals(method)) pageEvalAsync(args, id);
                     else captureAsync(args, id);
                 } catch (Exception e) {
                     reject(id, e.getMessage());
@@ -307,6 +309,62 @@ public final class NativeAgg {
             o.put("html", decode(bytes, resp.header("Content-Type")));
             return o;
         }
+    }
+
+    /**
+     * 在隐藏 WebView 的真实站点页面里执行 JS，并把脚本返回值直接回传给 JS 层。
+     * 与 renderHtml 的区别：不抓 outerHTML，不吃「script 只执行一次导致页面 reload 后永不结束」
+     * 的 40s 超时兜底。用于站点要求在页面会话内发起同源请求（同步 XHR）的场景。
+     */
+    private void pageEvalAsync(JSONArray args, String id) {
+        String url = args.optString(1);
+        String script = args.optString(2, "");
+        long timeout = args.optLong(3, 30_000);
+        WebView v = newWebView();
+        addHidden(v);
+        AtomicBoolean done = new AtomicBoolean(false);
+        AtomicBoolean fired = new AtomicBoolean(false);
+
+        v.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String u) {
+                if (done.get() || !fired.compareAndSet(false, true)) return;
+                // 等站点自己的脚本初始化 cookie / token 后再注入
+                main.postDelayed(() -> {
+                    if (done.get()) return;
+                    try {
+                        v.evaluateJavascript(script, value -> {
+                            if (!done.compareAndSet(false, true)) return;
+                            try {
+                                JSONObject o = new JSONObject();
+                                o.put("status", 200);
+                                o.put("html", unquote(value));
+                                resolve(id, o);
+                            } catch (Exception e) {
+                                reject(id, e.getMessage());
+                            } finally {
+                                cleanup(v);
+                            }
+                        });
+                    } catch (Exception e) {
+                        if (done.compareAndSet(false, true)) reject(id, e.getMessage());
+                        cleanup(v);
+                    }
+                }, 600);
+            }
+
+            @Override
+            public void onReceivedError(WebView view, int code, String desc, String failingUrl) {
+                Log.w(TAG, "pageEval error " + code + " " + desc);
+            }
+        });
+        v.loadUrl(url);
+        main.postDelayed(() -> {
+            if (done.compareAndSet(false, true)) {
+                reject(id, "pageEval timeout");
+                cleanup(v);
+            }
+        }, timeout);
     }
 
     private void renderAsync(JSONArray args, String id) {

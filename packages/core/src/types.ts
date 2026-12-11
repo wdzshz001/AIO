@@ -177,6 +177,11 @@ export interface HostBridge {
   /** Android：检查/下载最新 APK */
   appUpdateCheck?(): Promise<{ available: boolean; version?: string; current?: string; url?: string; error?: string }>;
   appUpdateInstall?(url: string): Promise<{ ok: boolean; error?: string }>;
+  /**
+   * Android：在隐藏 WebView 的真实站点页面里执行 JS，脚本返回值作为 html 回传。
+   * 用于站点要求在页面会话内发起同源请求的场景（如 SangTacViet 的 App 协议）。
+   */
+  pageEval?(siteId: string, pageUrl: string, script: string, timeoutMs?: number): Promise<{ status: number; html: string }>;
   /** Android：漫画全屏时隐藏系统栏 */
   setImmersive?(on: boolean): Promise<void> | void;
   /** Android：视频播放时进入横屏全屏 */
