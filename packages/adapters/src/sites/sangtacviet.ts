@@ -14,17 +14,31 @@ import { proxyImage } from '../image.ts';
 /**
  * SangTacViet（中文提取）
  *
- * 站点本身是越南语自动翻译站，但 readchapter 接口返回的正文 HTML 里，
+ * 站点是越南语自动翻译站，但 readchapter 返回的正文 HTML 里，
  * 每个 <i t="原始中文" v="越南语候选">越南语</i> 都保留了原始中文。
  * 因此不需要任何翻译：直接调用接口，取 <i> 的 t 属性即可。
  *
- * 接口请求需要过一次 Google 人机验证；验证 Cookie 会保留在站点会话里。
+ * 走官方 App 的 v8 协议（不触发 Web 端的人机验证）：
+ *   1. GET /io/grantcontext/context?hostid=&bookid= → 混淆 JS + Set-Cookie: readcontextid
+ *   2. 本地执行该脚本，解出 window.app.reader.chapterkey
+ *   3. GET /index.php?sajax=readchapter&h=&bookid=&c=&key= → JSON data（含 <i t>）
+ * 请求必须带 x-requested-with: com.sangtacviet.mobilereader；Android WebView 会把该头
+ * 强制改成应用包名，所以必须用 ctx.request（OkHttp）而非页面内 fetch。
+ * readcontextid 由平台 CookieJar 自动保存并回带，无需手动传 Cookie。
  */
 
 const BASE = 'https://sangtacviet.pro';
-// 站点会拒绝 App 默认的 Chrome/131 UA，使用当前浏览器版本才能直接读 API
+const APP_PACKAGE = 'com.sangtacviet.mobilereader';
+// v8 协议对 UA 不敏感，保留一个正常的移动 Chrome UA 即可
 const STV_UA =
   'Mozilla/5.0 (Linux; Android 13; 23013RK75C Build/TKQ1.220905.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/158.0.8127.92 Mobile Safari/537.36';
+
+const STV_APP_HEADERS: Record<string, string> = {
+  'x-requested-with': APP_PACKAGE,
+  'user-agent': STV_UA,
+  accept: '*/*',
+  'accept-language': 'zh-CN,zh;q=0.9,vi;q=0.8,en;q=0.7',
+};
 
 function audit(message: string, data?: unknown): void {
   (globalThis as { __aggLog?: (tag: string, message: string, data?: unknown) => void }).__aggLog?.(
@@ -162,82 +176,81 @@ function extractChinese(html: string): string[] {
 }
 
 function errorText(json: StvReadResponse): string {
+  const code = String(json.code ?? '');
+  if (code === '10002') return '章节密钥已失效，请重新打开本章';
+  if (code === '1') return '站点拒绝了当前客户端标识';
   return clean(json.err || '') || '接口暂时不可用';
 }
 
-async function fetchRead(
-  ctx: SiteCtx,
-  url: string,
-  body = '',
-): Promise<StvReadResponse> {  const parts = bookParts(url);
-  if (!parts || !parts.chapterId) throw new Error('SangTacViet：无法识别章节地址');
-  const api =
-    `${BASE}/index.php?bookid=${encodeURIComponent(parts.bookId)}` +
-    `&h=${encodeURIComponent(parts.host)}&c=${encodeURIComponent(parts.chapterId)}` +
-    '&ngmar=readc&sajax=readchapter&sty=1&exts=';
-  const res = await ctx.request(api, {
-    method: 'POST',
-    headers: {
-      referer: url,
-      'user-agent': STV_UA,
-      'accept-language': 'zh-CN,zh;q=0.9,vi;q=0.8,en;q=0.7',
-      'sec-ch-ua': '"Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158"',
-      'sec-ch-ua-mobile': '?1',
-      'sec-ch-ua-platform': '"Android"',
-      'sec-fetch-site': 'same-origin',
-      'sec-fetch-mode': 'cors',
-      'sec-fetch-dest': 'empty',
-      'content-type': 'application/x-www-form-urlencoded',
-    },
-    body,
-  });
+interface StvAppStub {
+  reader: { chapterkey?: unknown };
+  net: { evalCookie(): void };
+}
+
+/**
+ * grantcontext 返回的是服务端下发的混淆 JS，密钥不在明文里（由编码表动态解出），
+ * 必须执行脚本：它通过 __defineGetter__ 把 key 写到 window.app.reader.chapterkey。
+ * 这里用间接 eval 在全局作用域执行，并保存/恢复 window.app / window.Capacitor，
+ * 避免污染阅读器页面本身。脚本当前不读 cookie、不发网络请求、不用定时器。
+ */
+function evalChapterKey(js: string): string {
+  const w = window as Window & {
+    app?: StvAppStub;
+    Capacitor?: Record<string, unknown>;
+  };
+  const prevApp = w.app;
+  const prevCapacitor = w.Capacitor;
+  w.Capacitor = {
+    Plugins: { Http: { get: () => Promise.resolve({}) } },
+    Platform: 'android',
+    isNativePlatform: () => true,
+  };
+  w.app = { reader: {}, net: { evalCookie() {} } };
   try {
-    return JSON.parse(res.body) as StvReadResponse;
-  } catch {
-    throw new Error('SangTacViet：章节接口返回格式异常');
+    (new Function('return eval(arguments[0])')).call(window, js);
+    return String(w.app.reader.chapterkey ?? '');
+  } finally {
+    w.app = prevApp;
+    w.Capacitor = prevCapacitor;
   }
 }
 
 /**
- * Android WebView/OkHttp 的请求指纹会被站点返回 4003/7。
- * 在章节页自己的 WebView 上下文里 fetch 同一个 readchapter，只取 JSON 文本，
- * 不读取、不解析章节 DOM，也不需要人工验证。
+ * v8 App 协议读取一章。每章都 fresh grant，避免 key / readcontextid 跨会话失效。
+ * 失败时直接抛出可读错误，不回退到旧的 Web POST 协议（会触发 reCAPTCHA）。
  */
-async function fetchReadViaPage(ctx: SiteCtx, url: string): Promise<StvReadResponse> {
+async function fetchRead(ctx: SiteCtx, url: string): Promise<StvReadResponse> {
   const parts = bookParts(url);
   if (!parts || !parts.chapterId) throw new Error('SangTacViet：无法识别章节地址');
+  const headers: Record<string, string> = { ...STV_APP_HEADERS, referer: url };
+
+  // 步骤 1：取密钥脚本（响应下发 readcontextid，平台 CookieJar 自动保存）
+  const grantUrl =
+    `${BASE}/io/grantcontext/context?hostid=${encodeURIComponent(parts.host)}` +
+    `&bookid=${encodeURIComponent(parts.bookId)}`;
+  const grant = await ctx.request(grantUrl, { method: 'GET', headers, timeoutMs: 40_000 });
+  if (grant.status !== 200 || grant.body.length < 1000) {
+    throw new Error('SangTacViet：密钥接口无有效返回');
+  }
+
+  // 步骤 2：本地执行脚本解出 chapterkey
+  const key = evalChapterKey(grant.body);
+  if (key.length < 10) {
+    throw new Error('SangTacViet：未能从密钥脚本解出 chapterkey');
+  }
+
+  // 步骤 3：带 key 读取章节正文
   const api =
-    `${BASE}/index.php?bookid=${encodeURIComponent(parts.bookId)}` +
-    `&h=${encodeURIComponent(parts.host)}&c=${encodeURIComponent(parts.chapterId)}` +
-    '&ngmar=readc&sajax=readchapter&sty=1&exts=';
-  const script = `(async()=>{try{
-    const r=await fetch(${JSON.stringify(api)},{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'',credentials:'include'});
-    const t=await r.text();
-    document.documentElement.setAttribute('data-stv', btoa(unescape(encodeURIComponent(t))));
-  }catch(e){document.documentElement.setAttribute('data-stv','ERR'+btoa(unescape(encodeURIComponent(String(e)))));}})()`;
-  const html = await ctx.html(url, {
-    render: true,
-    script,
-    waitFor: 'html[data-stv]',
-    timeoutMs: 20_000,
-  });
-  const m = /data-stv="([A-Za-z0-9+/=]+)"/.exec(html);
-  if (!m) throw new Error('SangTacViet：页面内请求没有返回数据');
-  let raw = '';
+    `${BASE}/index.php?sajax=readchapter&h=${encodeURIComponent(parts.host)}` +
+    `&bookid=${encodeURIComponent(parts.bookId)}&c=${encodeURIComponent(parts.chapterId)}` +
+    `&key=${encodeURIComponent(key)}`;
+  const res = await ctx.request(api, { method: 'GET', headers, timeoutMs: 40_000 });
+  const raw = res.body.replace(/^\uFEFF/, '').trim();
+  const start = raw.indexOf('{');
   try {
-    const bin = atob(m[1]);
-    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-    raw = new TextDecoder().decode(bytes).replace(/^ERR/, '');
+    return JSON.parse(start >= 0 ? raw.slice(start) : raw) as StvReadResponse;
   } catch {
-    throw new Error('SangTacViet：页面内返回数据解码失败');
-  }
-  if (!raw.trim().startsWith('{')) {
-    throw new Error(`SangTacViet：页面内请求失败（${raw.slice(0, 80)}）`);
-  }
-  try {
-    return JSON.parse(raw) as StvReadResponse;
-  } catch {
-    throw new Error('SangTacViet：页面内返回格式异常');
+    throw new Error('SangTacViet：章节接口返回格式异常');
   }
 }
 
@@ -307,8 +320,8 @@ const site: Site = {
   },
 
   async chapter(ctx, url): Promise<ChapterContent> {
-    // 唯一请求：readchapter 的 data 已包含 <i t="原始中文">，不需要验证步骤，
-    // 也不需要解析章节页 DOM。
+    // v8 App 协议：grantcontext 取密钥 → readchapter GET；data 已含 <i t="原始中文">，
+    // 不需要人工验证，也不需要解析章节页 DOM。
     const json = await fetchRead(ctx, url);
     audit('read response', { code: json.code, err: json.err });
     if (String(json.code) !== '0') {

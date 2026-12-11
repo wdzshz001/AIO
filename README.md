@@ -25,13 +25,13 @@ Windows：
 npm run dist:win
 ```
 
-产物在 `release/聚合阅读-0.5.10-portable.exe`。运行后会在 EXE 同级创建 `data/`，
+产物在 `release/聚合阅读-0.5.11-portable.exe`。运行后会在 EXE 同级创建 `data/`，
 设置、书架、缓存都放在里面，移动时 EXE + `data/` 一起复制即可。
 第一次运行可能被 SmartScreen 拦一下，点「更多信息 → 仍要运行」。
 
 Android：
 
-- 产物 `release/agg-reader-0.5.10-android.apk`（minSdk 26，targetSdk 35，debug 签名，可侧载）
+- 产物 `release/agg-reader-0.5.11-android.apk`（minSdk 26，targetSdk 35，debug 签名，可侧载）
 - 源码与构建说明见 [apps/android/README.md](apps/android/README.md)
 - 当前已验证首页、小说/漫画、搜索、动画选源与播放（PC）；Android 动画链路仍需真机验证
 
@@ -112,8 +112,8 @@ GitHub Actions 自动构建：`.github/workflows/build.yml`。push main 只构�
   不再等全部分页和原图抓完才首屏。
 - **诊断日志**：设置 → 关于新增“导出/复制最近 10 分钟日志”，记录换源搜索的源站、
   返回条数、匹配分数和异常；Android 可直接复制发给开发者。
-- **SangTacViet 中文源（实验）**：直接调用 readchapter 接口，从 `<i t="中文">` 提取原始中文；
-  首次阅读需要手动完成 Google 人机验证，验证窗口会置顶等待用户关闭。
+- **SangTacViet 中文源（实验）**：走官方 App 的 v8 协议（`grantcontext` 取密钥 →
+  `readchapter` GET），从 `<i t="中文">` 提取原始中文；无需人工验证，可连续阅读。
 - **阅读器目录**：小说阅读顶部新增目录按钮，可搜索章节、定位当前章并直接跳转。
 - **本地收藏**：小说/动画/漫画详情页及阅读器可收藏，首页显示收藏区。
 - **历史记录**：首页「全部历史」按作品归并，记录到具体章节/集/话/页，点击可回到上次位置。
