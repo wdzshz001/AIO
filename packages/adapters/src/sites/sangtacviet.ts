@@ -175,11 +175,45 @@ function extractChinese(html: string): string[] {
   return cleanNovelParagraphs(paragraphs);
 }
 
-function errorText(json: StvReadResponse): string {
-  const code = String(json.code ?? '');
-  if (code === '10002') return '章节密钥已失效，请重新打开本章';
-  if (code === '1') return '站点拒绝了当前客户端标识';
-  return clean(json.err || '') || '接口暂时不可用';
+function errorText(json: StvReadResponse | null): string {
+  const code = String(json?.code ?? '');
+  const err = clean(json?.err || '');
+  const suffix = err ? `（${err}）` : '';
+  if (code === '10002') return '章节密钥已失效，请重新打开本章' + suffix;
+  if (code === '1') return '站点拒绝了当前客户端标识' + suffix;
+  return err || `接口暂时不可用（code ${code || '?'}）`;
+}
+
+/**
+ * grantcontext 的响应会 Set-Cookie: readcontextid，key 与该 cookie 短时绑定。
+ * 阅读器读完一章 800ms 后会预取下一章（约需 10s），期间用户再翻章必然形成并发：
+ * 后一个 grant 覆盖全局 readcontextid，前一个 readchapter 就会拿到 code:10002。
+ * 因此把整个 grant→key→read 作为一个不可交错的事务串行执行。
+ */
+let readQueue: Promise<unknown> = Promise.resolve();
+function serializeRead<T>(task: () => Promise<T>): Promise<T> {
+  const run = readQueue.then(task, task);
+  readQueue = run.catch(() => undefined);
+  return run;
+}
+
+/** 疑似会话/密钥错配的状态码，值得 fresh grant 重试一次 */
+const RETRY_CODES = new Set(['10002', '7', '4002', '4005', '4008']);
+
+/** 串行执行读章事务；瞬时错配在队列内重新走一遍完整流程自愈 */
+async function fetchReadSerialized(ctx: SiteCtx, url: string): Promise<StvReadResponse> {
+  return serializeRead(async () => {
+    let last: StvReadResponse | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const json = await fetchRead(ctx, url);
+      audit('read response', { code: json.code, err: json.err, attempt });
+      if (String(json.code) === '0') return json;
+      last = json;
+      if (!RETRY_CODES.has(String(json.code))) break;
+      audit('retry after transient code', { code: json.code, attempt });
+    }
+    throw new Error(`SangTacViet：${errorText(last)}`);
+  });
 }
 
 interface StvAppStub {
@@ -346,11 +380,7 @@ const site: Site = {
   async chapter(ctx, url): Promise<ChapterContent> {
     // v8 App 协议：grantcontext 取密钥 → readchapter GET；data 已含 <i t="原始中文">，
     // 不需要人工验证，也不需要解析章节页 DOM。
-    const json = await fetchRead(ctx, url);
-    audit('read response', { code: json.code, err: json.err });
-    if (String(json.code) !== '0') {
-      throw new Error(`SangTacViet：${errorText(json)}`);
-    }
+    const json = await fetchReadSerialized(ctx, url);
     const paragraphs = extractChinese(json.data || '');
     audit('chapter parsed', { paragraphs: paragraphs.length });
     if (!paragraphs.length) {
