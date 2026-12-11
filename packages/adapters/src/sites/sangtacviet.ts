@@ -215,6 +215,17 @@ function evalChapterKey(js: string): string {
   }
 }
 
+/** bridge 异常时 Promise 可能永不 settle，加 JS 侧超时兜底，避免阅读器无限加载 */
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`SangTacViet：${label}超时`)), ms);
+    p.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); },
+    );
+  });
+}
+
 /**
  * v8 App 协议读取一章。每章都 fresh grant，避免 key / readcontextid 跨会话失效。
  * 失败时直接抛出可读错误，不回退到旧的 Web POST 协议（会触发 reCAPTCHA）。
@@ -223,18 +234,26 @@ async function fetchRead(ctx: SiteCtx, url: string): Promise<StvReadResponse> {
   const parts = bookParts(url);
   if (!parts || !parts.chapterId) throw new Error('SangTacViet：无法识别章节地址');
   const headers: Record<string, string> = { ...STV_APP_HEADERS, referer: url };
+  const tag = `${parts.host}/${parts.bookId}/${parts.chapterId}`;
 
   // 步骤 1：取密钥脚本（响应下发 readcontextid，平台 CookieJar 自动保存）
   const grantUrl =
     `${BASE}/io/grantcontext/context?hostid=${encodeURIComponent(parts.host)}` +
     `&bookid=${encodeURIComponent(parts.bookId)}`;
-  const grant = await ctx.request(grantUrl, { method: 'GET', headers, timeoutMs: 40_000 });
+  audit('grant start', { tag });
+  const grant = await withTimeout(
+    ctx.request(grantUrl, { method: 'GET', headers, timeoutMs: 40_000 }),
+    45_000,
+    '密钥请求',
+  );
+  audit('grant response', { tag, status: grant.status, len: grant.body.length });
   if (grant.status !== 200 || grant.body.length < 1000) {
-    throw new Error('SangTacViet：密钥接口无有效返回');
+    throw new Error(`SangTacViet：密钥接口无有效返回（HTTP ${grant.status}, ${grant.body.length} B）`);
   }
 
   // 步骤 2：本地执行脚本解出 chapterkey
   const key = evalChapterKey(grant.body);
+  audit('grant key', { tag, keyLen: key.length });
   if (key.length < 10) {
     throw new Error('SangTacViet：未能从密钥脚本解出 chapterkey');
   }
@@ -244,7 +263,12 @@ async function fetchRead(ctx: SiteCtx, url: string): Promise<StvReadResponse> {
     `${BASE}/index.php?sajax=readchapter&h=${encodeURIComponent(parts.host)}` +
     `&bookid=${encodeURIComponent(parts.bookId)}&c=${encodeURIComponent(parts.chapterId)}` +
     `&key=${encodeURIComponent(key)}`;
-  const res = await ctx.request(api, { method: 'GET', headers, timeoutMs: 40_000 });
+  const res = await withTimeout(
+    ctx.request(api, { method: 'GET', headers, timeoutMs: 40_000 }),
+    45_000,
+    '章节请求',
+  );
+  audit('read raw', { tag, status: res.status, len: res.body.length });
   const raw = res.body.replace(/^\uFEFF/, '').trim();
   const start = raw.indexOf('{');
   try {
