@@ -44,7 +44,7 @@
 
 ### Windows 免安装包
 
-- `npm run dist:win` → `release/聚合阅读-0.5.15-portable.exe`
+- `npm run dist:win` → `release/聚合阅读-0.5.16-portable.exe`
 - `apps/desktop/package.json` 内置 electron-builder `portable` 配置；本机无 GitHub Electron 下载网络，
   用 `electronDist: ../../node_modules/electron/dist` 走本地 Electron。
 - `winCodeSign` 在本机因无符号链接权限解压失败，暂时 `signAndEditExecutable: false`；
@@ -76,17 +76,22 @@
   换源后进度/历史/收藏归到同一条；`findChapterIndex` 用于跨源章节对齐。
 - **SangTacViet 中文源**：`sites/sangtacviet.ts` 走官方 App v8 协议：
   `GET /io/grantcontext/context` 取混淆脚本 → 本地 eval 出 `chapterkey` →
-  `GET /index.php?sajax=readchapter&...&key=`。请求带
+  `GET /index.php?sajax=readchapter&...&key=`。
+  【出口分流（真机实测 2026-12-11）】站点按 `x-requested-with` 区分官方 App 通道与 Web 通道：
+  国内移动网络放行 App 通道、拦截 Web 通道。`ctx.html`/`fetchHtml` 用桌面 Chrome UA 且无 App 头，
+  是「国内直连换源搜不到书」的根因；带 App 头时读正文无需代理（代理换源建立会话后关代理仍可读）。
+  因此首页/搜索/详情/目录/正文统一走 `appGet`（`ctx.request` + `STV_APP_HEADERS`），不再用
+  `ctx.html`，也避免 `looksBlocked` 触发隐藏 WebView 渲染。请求头为
   `x-requested-with: com.sangtacviet.mobilereader` + `x-stv-transport: app`（Android WebView
   会强制改写该头，故必须走 `ctx.request`/OkHttp 而非页面内 fetch）；`readcontextid` 由 CookieJar
-  自动回带。基础 Cookie `lang=zh; transmode=name; foreignlang=vi; cookieenabled=true` 经
+  自动回带，基础 Cookie `lang=zh; transmode=name; foreignlang=vi; cookieenabled=true` 经
   `setSiteCookie` 桥接写入 CookieManager（站点 `code:7` 要求证明可写 Cookie）。
-  直连出口被风控（code:7 / code:5 / 4003）时自动切到 `pageEval` 页面会话通道：在隐藏
-  WebView 的真实章节页里用同步 XHR 发同源请求，由站点自身脚本建立会话与浏览器指纹；
-  成功后本会话锁定该通道。镜像域名 `.pro/.com/.xyz/dns1...org` 轮换 fresh grant。
-  读章事务串行化（阅读器会预取下一章，并发 grant 会覆盖 `readcontextid`），遇
-  `code:7/10002/21` 等按 `.pro/.com/.vip/.app` 换域名 fresh grant 重试。
-  从 `<i t="...">` 的 `t` 属性还原中文，无需人工验证。
+  App 通道下搜索接口返回 JSON `{"code":100,"list":[...]}`（含中文原名），由 `parseBookJson` 解析；
+  若服务端仍返回 Web 通道的 HTML 卡片，则由 `parseBookCards` 兼容。
+  直连遇 `code:7/5/10002/21/4003` 等自动切 `pageEval` 页面会话通道并锁定：在隐藏 WebView 的
+  真实章节页里用同步 XHR 发同源请求，由站点自身脚本建立会话与浏览器指纹；镜像域名
+  `.pro/.com/.xyz/dns1...org` 轮换 fresh grant。读章事务串行化（阅读器预取下一章，并发 grant
+  会覆盖 `readcontextid`）。从 `<i t="...">` 的 `t` 属性还原中文，无需人工验证。
 - **阅读器目录**：`Reader` 顶栏目录按钮 + 搜索/当前章定位浮层。
 - **广告清洗**：`packages/adapters/src/textClean.ts` 提供 `cleanNovelParagraphs`，
   ttks / shuba69 / trxs 共用；处理本书首发/追书/本站网址/求票/域名等，
@@ -155,7 +160,7 @@
 - **Android**：已实现原生 WebView 壳（`apps/android`，Java，不需要 Capacitor）：
   `MainActivity` + `NativeAgg`（OkHttp/Cookie、隐藏 WebView、表单、媒体嗅探）
   + `MediaProxy`（127.0.0.1 图片/MP4 Range/m3u8 重写）。
-  APK：`release/agg-reader-0.5.15-android.apk`；构建工具 JDK21/SDK35/Gradle 8.10 已装在
+  APK：`release/agg-reader-0.5.16-android.apk`；构建工具 JDK21/SDK35/Gradle 8.10 已装在
   `C:\za\android-tools`。已在 x86 模拟器验证：首页、小说首页/详情/免费章节、搜索结果、
   漫画首页/详情/24 张原图阅读（1080×1620）。动画 Bangumi 接口在当前模拟器网络超时，
   视频链路未在真机验证。

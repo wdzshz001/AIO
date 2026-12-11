@@ -25,6 +25,11 @@ import { proxyImage } from '../image.ts';
  * 请求必须带 x-requested-with: com.sangtacviet.mobilereader；Android WebView 会把该头
  * 强制改成应用包名，所以必须用 ctx.request（OkHttp）而非页面内 fetch。
  * readcontextid 由平台 CookieJar 自动保存并回带，无需手动传 Cookie。
+ *
+ * 出口分流（2026-12-11 真机实测）：站点按 x-requested-with 区分官方 App 通道与 Web 通道。
+ * 国内移动网络下 Web 通道（ctx.html → fetchHtml 桌面 UA、无 App 头）被地域分流，表现为
+ * 「换源搜不到书」；App 通道放行，表现为「代理换源建立会话后，关代理仍能读原始中文」。
+ * 故首页/搜索/详情/目录/正文全部统一走 appGet（ctx.request + App 头），不再用 ctx.html。
  */
 
 const BASE = 'https://sangtacviet.pro';
@@ -125,17 +130,70 @@ function parseBookCards(doc: Document): BookRef[] {
   return out;
 }
 
+/**
+ * 站点按 x-requested-with 区分「官方 App 通道」与「Web 通道」：
+ * 带 com.sangtacviet.mobilereader → App 通道（国内移动网络实测可直连，读正文无需代理）；
+ * 不带 / XMLHttpRequest → Web 通道（国内出口被地域分流，换源搜索/目录拿不到数据）。
+ * ctx.html / fetchHtml 用桌面 Chrome UA 且没有 App 头，正是「国内直连换源搜不到书」的原因；
+ * 因此书源全链路统一走 ctx.request + STV_APP_HEADERS，与 readchapter 保持同一客户端身份。
+ */
+async function appGet(ctx: SiteCtx, url: string, referer?: string): Promise<string> {
+  await ensureBaseCookies(new URL(url).host);
+  const res = await ctx.request(url, {
+    method: 'GET',
+    headers: { ...STV_APP_HEADERS, ...(referer ? { referer } : {}) },
+    timeoutMs: 30_000,
+  });
+  audit('app get', { url: url.slice(0, 140), status: res.status, len: res.body.length });
+  if (res.status !== 200) throw new Error(`SangTacViet：HTTP ${res.status}`);
+  return res.body.replace(/^\uFEFF/, '');
+}
+
+interface StvSearchItem {
+  host?: string;
+  id?: string | number;
+  name?: string;
+  tname?: string;
+  thumb?: string;
+}
+
+/** App 通道下搜索接口返回 {"code":100,"list":[{"host","id","name",...}]}，含中文原名 */
+function parseBookJson(raw: string): BookRef[] {
+  const start = raw.indexOf('{');
+  let json: { code?: unknown; list?: StvSearchItem[] };
+  try {
+    json = JSON.parse(start >= 0 ? raw.slice(start) : raw) as typeof json;
+  } catch {
+    return [];
+  }
+  const list = Array.isArray(json.list) ? json.list : [];
+  const out: BookRef[] = [];
+  for (const it of list) {
+    const host = String(it.host || '');
+    const id = String(it.id || '');
+    if (!/^[a-z0-9]+$/i.test(host) || !/^\d+$/.test(id)) continue;
+    const title = clean(it.name || it.tname || '');
+    if (!title) continue;
+    out.push({
+      url: `${BASE}/truyen/${host}/1/${id}/`,
+      title,
+      cover: coverOf(it.thumb),
+    });
+  }
+  return out;
+}
+
 async function loadChapterList(ctx: SiteCtx, url: string): Promise<Chapter[]> {
   const parts = bookParts(url);
   if (!parts) return [];
   const api =
     `${BASE}/index.php?ngmar=chapterlist&h=${encodeURIComponent(parts.host)}` +
     `&bookid=${encodeURIComponent(parts.bookId)}&sajax=getchapterlist&force=true`;
+  await ensureBaseCookies(new URL(api).host);
   const res = await ctx.request(api, {
-    headers: {
-      referer: url,
-      'x-requested-with': 'XMLHttpRequest',
-    },
+    method: 'GET',
+    headers: { ...STV_APP_HEADERS, referer: url },
+    timeoutMs: 30_000,
   });
   let json: { code?: unknown; data?: string };
   try {
@@ -481,28 +539,35 @@ const site: Site = {
   referer: BASE + '/',
 
   async home(ctx) {
-    const doc = await ctx.doc(BASE + '/');
+    const doc = parseHtml(await appGet(ctx, BASE + '/'));
     const books = parseBookCards(doc);
     return books.length ? [{ title: '推荐', books: books.slice(0, 40) }] : [];
   },
 
   async search(ctx, keyword) {
+    const k = encodeURIComponent(keyword);
+    // 官方 App 搜索参数；带 App 头时接口返回 JSON list（中文原名），
+    // 若服务端仍按 Web 通道返回 HTML 卡片，则退回原有解析。
     const queries = [
-      `findinname=${encodeURIComponent(keyword)}`,
-      `find=${encodeURIComponent(keyword)}`,
+      `method=search&findinname=${k}&find=&minc=0&step=20&p=0&sort=&tag=`,
+      `method=search&find=${k}&findinname=&minc=0&step=20&p=0&sort=&tag=`,
     ];
     const out: BookRef[] = [];
     const seen = new Set<string>();
     for (const q of queries) {
       try {
-        const html = await ctx.html(`${BASE}/io/searchtp/searchBooks?${q}`);
-        const doc = parseHtml(html);
-        for (const ref of parseBookCards(doc)) {
+        const body = await appGet(ctx, `${BASE}/io/searchtp/searchBooks?${q}`, BASE + '/');
+        const refs = body.trimStart().startsWith('{')
+          ? parseBookJson(body)
+          : parseBookCards(parseHtml(body));
+        audit('search', { q: q.split('&')[0], results: refs.length });
+        for (const ref of refs) {
           if (seen.has(ref.url)) continue;
           seen.add(ref.url);
           out.push(ref);
         }
-      } catch {
+      } catch (e) {
+        audit('search error', { error: e instanceof Error ? e.message : String(e) });
         /* 尝试下一个查询方式 */
       }
       if (out.length) break;
@@ -511,7 +576,7 @@ const site: Site = {
   },
 
   async detail(ctx, url) {
-    const html = await ctx.html(url);
+    const html = await appGet(ctx, url, BASE + '/');
     const info = parseBookInfo(html) ?? {};
     const title = clean(info.name || info.namevi || '') || clean(text(qs(parseHtml(html), 'h1')));
     if (!title) throw new Error('SangTacViet：没有解析到书名');
