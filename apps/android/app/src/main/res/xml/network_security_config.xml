@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SangTacViet 的 .pro/.com/.xyz 使用 ZeroSSL -> Sectigo Public Server
+  Authentication Root R46 证书链（2021 年启用的新根），且服务端不提供
+  交叉签名到旧 USERTrust 根。部分 Android 设备的系统证书库缺少该信任锚，
+  OkHttp 直连会抛 "Trust anchor for certification path not found"，
+  隐藏 WebView 的页面通道也随之失败。
+
+  这里在系统信任锚之外**只追加**这一个明确的根证书，不关闭证书校验、
+  不信任用户 CA、不降低为 trustAllCerts。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/sectigo_r46" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

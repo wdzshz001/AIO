@@ -377,13 +377,14 @@ async function ensureBaseCookies(domain: string): Promise<void> {
  * 请求带同源 Referer/Origin 与浏览器 TLS 指纹，可绕开对 OkHttp 直连出口的风控。
  * 只调 grantcontext 与 readchapter，返回原始 JSON，仍由 extractChinese 提取中文。
  */
-function pageScript(spec: { host: string; bookId: string; chapterId: string }): string {
+function pageScript(spec: { host: string; bookId: string; chapterId: string }, origin: string): string {
   const h = JSON.stringify(spec.host);
   const b = JSON.stringify(spec.bookId);
   const c = JSON.stringify(spec.chapterId);
+  const o = JSON.stringify(origin);
   return `(function(){
 try{
-  var H=${h},B=${b},C=${c};
+  var H=${h},B=${b},C=${c},O=${o};
   try{document.cookie='cookieenabled=true; path=/';}catch(e0){}
   function G(u){
     var x=new XMLHttpRequest();x.open('GET',u,false);
@@ -391,7 +392,7 @@ try{
     x.setRequestHeader('x-requested-with','com.sangtacviet.mobilereader');
     x.send();return x.responseText||'';
   }
-  var ctx=G('/io/grantcontext/context?hostid='+H+'&bookid='+B);
+  var ctx=G(O+'/io/grantcontext/context?hostid='+H+'&bookid='+B);
   if(ctx.length<1000)return 'AGGERR|grant '+ctx.length;
   var k='',pa=window.app,pc=window.Capacitor;
   try{
@@ -402,7 +403,7 @@ try{
   }catch(e){return 'AGGERR|eval '+e}
   finally{window.app=pa;window.Capacitor=pc;}
   if(k.length<10)return 'AGGERR|key '+k.length;
-  return G('/index.php?sajax=readchapter&h='+H+'&bookid='+B+'&c='+C+'&key='+encodeURIComponent(k));
+  return G(O+'/index.php?sajax=readchapter&h='+H+'&bookid='+B+'&c='+C+'&key='+encodeURIComponent(k));
 }catch(e){return 'AGGERR|'+e}
 })()`;
 }
@@ -417,7 +418,7 @@ async function fetchReadViaPage(url: string, domain: string): Promise<StvReadRes
   const page = `${origin}/truyen/${spec.host}/1/${spec.bookId}/${spec.chapterId}/`;
   const tag = `${domain}|page|${spec.host}/${spec.bookId}/${spec.chapterId}`;
   audit('page channel start', { tag });
-  const res = await withTimeout(bridge(page, pageScript(spec), 30_000), 35_000, '页面通道');
+  const res = await withTimeout(bridge(page, pageScript(spec, origin), 30_000), 35_000, '页面通道');
   const raw = (res.html || '').replace(/^\uFEFF/, '').trim();
   audit('page channel raw', { tag, status: res.status, len: raw.length });
   if (raw.startsWith('AGGERR|') || raw.length < 200) {
@@ -441,9 +442,12 @@ async function fetchReadSerialized(ctx: SiteCtx, url: string): Promise<StvReadRe
     let last: StvReadResponse | null = null;
     let lastError = '';
     const canPage = pageBridge() !== null;
+    /** 隐藏 WebView 上下文不可用时，后续域名重试同一通道只是白等 1 秒 */
+    let pageChannelBroken = false;
     for (let i = 0; i < DOMAINS.length; i++) {
       const domain = DOMAINS[i];
       await ensureBaseCookies(domain);
+      lastError = '';
 
       const attempt = async (viaPage: boolean): Promise<StvReadResponse | null> => {
         try {
@@ -471,7 +475,9 @@ async function fetchReadSerialized(ctx: SiteCtx, url: string): Promise<StvReadRe
       if (json) last = json;
       if (json && !RETRY_CODES.has(String(json.code))) break;
 
-      if (canPage) {
+      // 直连若是 TLS 信任链失败，同域名的 WebView 页面通道也不可信，直接换域名
+      const certFailed = /CertPathValidatorException|Trust anchor|SSLHandshakeException|certificate/i.test(lastError);
+      if (canPage && !pageChannelBroken && !certFailed) {
         audit('switch to page channel', { domain, code: json?.code });
         const paged = await attempt(true);
         if (paged && String(paged.code) === '0') {
@@ -480,6 +486,11 @@ async function fetchReadSerialized(ctx: SiteCtx, url: string): Promise<StvReadRe
         }
         if (paged) last = paged;
         if (paged && !RETRY_CODES.has(String(paged.code))) break;
+        // 页面上下文没建立起来（about:blank / 返回 HTML）时，后面域名同样会失败
+        if (/Invalid URL|Unexpected token '<'|pageEval timeout/i.test(lastError)) {
+          pageChannelBroken = true;
+          audit('page channel disabled', { domain, error: lastError.slice(0, 120) });
+        }
       }
       audit('retry on next domain', { code: json?.code ?? last?.code, domain });
     }

@@ -44,7 +44,7 @@
 
 ### Windows 免安装包
 
-- `npm run dist:win` → `release/聚合阅读-0.5.17-portable.exe`
+- `npm run dist:win` → `release/聚合阅读-0.5.18-portable.exe`
 - `apps/desktop/package.json` 内置 electron-builder `portable` 配置；本机无 GitHub Electron 下载网络，
   用 `electronDist: ../../node_modules/electron/dist` 走本地 Electron。
 - `winCodeSign` 在本机因无符号链接权限解压失败，暂时 `signAndEditExecutable: false`；
@@ -92,6 +92,14 @@
   真实章节页里用同步 XHR 发同源请求，由站点自身脚本建立会话与浏览器指纹；镜像域名
   `.pro/.com/.xyz/dns1...org` 轮换 fresh grant。读章事务串行化（阅读器预取下一章，并发 grant
   会覆盖 `readcontextid`）。从 `<i t="...">` 的 `t` 属性还原中文，无需人工验证。
+  【证书信任锚 0.5.18】`.pro/.com/.xyz` 服务端证书链为 ZeroSSL → `Sectigo Public Server
+  Authentication Root R46`（2021 年新根，且无交叉签名到旧 USERTrust 根）；旧 Android 系统证书库
+  缺该锚时 OkHttp 直连全报 `CertPathValidatorException: Trust anchor ... not found`，隐藏 WebView
+  章节页随之加载失败、页面通道报 `Invalid URL`，只剩 `dns1...org` 能 grant 但 read 恒 `code:7`，
+  于是每次读章跑满 4 域名 × 2 通道。修复：`res/raw/sectigo_r46.pem` + `res/xml/network_security_config.xml`
+  在 system 之外只追加这一个根（不关闭证书校验），manifest 用 `android:networkSecurityConfig` 引用；
+  同时页面通道 XHR 改绝对 URL、证书类直连失败不再试同域页面通道、`Invalid URL` 后续不再重复试，
+  UI 层预取失败直接反馈而不再现场加载重跑一整条兜底链。
 - **阅读器目录**：`Reader` 顶栏目录按钮 + 搜索/当前章定位浮层。
 - **广告清洗**：`packages/adapters/src/textClean.ts` 提供 `cleanNovelParagraphs`，
   ttks / shuba69 / trxs 共用；处理本书首发/追书/本站网址/求票/域名等，
@@ -160,7 +168,7 @@
 - **Android**：已实现原生 WebView 壳（`apps/android`，Java，不需要 Capacitor）：
   `MainActivity` + `NativeAgg`（OkHttp/Cookie、隐藏 WebView、表单、媒体嗅探）
   + `MediaProxy`（127.0.0.1 图片/MP4 Range/m3u8 重写）。
-  APK：`release/agg-reader-0.5.17-android.apk`；构建工具 JDK21/SDK35/Gradle 8.10 已装在
+  APK：`release/agg-reader-0.5.18-android.apk`；构建工具 JDK21/SDK35/Gradle 8.10 已装在
   `C:\za\android-tools`。已在 x86 模拟器验证：首页、小说首页/详情/免费章节、搜索结果、
   漫画首页/详情/24 张原图阅读（1080×1620）。动画 Bangumi 接口在当前模拟器网络超时，
   视频链路未在真机验证。

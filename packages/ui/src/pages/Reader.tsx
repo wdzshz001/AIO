@@ -313,9 +313,11 @@ export default function Reader({
         // 先读本地持久化缓存：重复打开/重启后也能秒开
         let cached = readContentCache(cacheKey) ?? readMediaCache(cacheKey);
         if (!cached) cached = await getContentCache(cacheKey);
-        // 预取正在取这一章：直接复用在途 Promise，不重复进入书源的串行读章队列
+        // 预取正在取这一章：直接复用在途 Promise，不重复进入书源的串行读章队列。
+        // 若预取已跑完一整条兜底链仍失败，把原因直接交给阅读器，不再现场加载一次
+        // （同一章重复 4 域名 × 2 通道只会等更久，且高频 grant 更容易触发风控）。
         const pending = inFlightChapters.get(cacheKey);
-        if (!cached && pending) cached = await pending.catch(() => null);
+        if (!cached && pending) cached = await pending;
         if (!alive) return;
         if (cached) {
           applyContent(cached);
