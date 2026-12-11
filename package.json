@@ -1,7 +1,7 @@
 {
   "name": "agg",
   "private": true,
-  "version": "0.5.13",
+  "version": "0.5.14",
   "description": "聚合阅读启动器",
   "workspaces": [
     "packages/*",

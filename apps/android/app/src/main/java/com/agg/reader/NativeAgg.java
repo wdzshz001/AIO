@@ -179,6 +179,20 @@ public final class NativeAgg {
                 WebStorage.getInstance().deleteAllData();
                 return true;
             }
+            case "setSiteCookie": {
+                // 站点要求客户端证明可写 Cookie（code:7）；把基础 Cookie 写入全局
+                // CookieManager，OkHttp CookieJar 与 WebView 共用，后续请求自动回带。
+                String u = args.optString(1, null);
+                String ck = args.optString(2, null);
+                if (u != null && ck != null && !u.isEmpty() && !ck.isEmpty()) {
+                    for (String part : ck.split(";")) {
+                        String p = part.trim();
+                        if (!p.isEmpty()) cookies.setCookie(u, p);
+                    }
+                    cookies.flush();
+                }
+                return true;
+            }
             case "appInfo": {
                 JSONObject o = new JSONObject();
                 o.put("version", BuildConfig.VERSION_NAME);

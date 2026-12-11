@@ -28,6 +28,10 @@ import { proxyImage } from '../image.ts';
  */
 
 const BASE = 'https://sangtacviet.pro';
+/** 官方 v8 书源的多域名轮换；某域名被风控时换下一个出口 */
+const DOMAINS = ['sangtacviet.pro', 'sangtacviet.com', 'sangtacviet.vip', 'sangtacviet.app'];
+/** 站点 code:7 要求客户端证明可写 cookie；官方 v8 书源全程带这组基础 Cookie */
+const BASE_CK = 'lang=zh; transmode=name; foreignlang=vi; cookieenabled=true';
 const APP_PACKAGE = 'com.sangtacviet.mobilereader';
 // v8 协议对 UA 不敏感，保留一个正常的移动 Chrome UA 即可
 const STV_UA =
@@ -35,6 +39,8 @@ const STV_UA =
 
 const STV_APP_HEADERS: Record<string, string> = {
   'x-requested-with': APP_PACKAGE,
+  // 官方 v8 书源 APPHD() 的 App 传输标识
+  'x-stv-transport': 'app',
   'user-agent': STV_UA,
   accept: '*/*',
   'accept-language': 'zh-CN,zh;q=0.9,vi;q=0.8,en;q=0.7',
@@ -197,22 +203,51 @@ function serializeRead<T>(task: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** 疑似会话/密钥错配的状态码，值得 fresh grant 重试一次 */
-const RETRY_CODES = new Set(['10002', '7', '4002', '4005', '4008']);
+/** 疑似会话/风控状态的状态码，值得换域名 fresh grant 重试 */
+const RETRY_CODES = new Set(['10002', '7', '4002', '4005', '4008', '21']);
 
-/** 串行执行读章事务；瞬时错配在队列内重新走一遍完整流程自愈 */
+/** 把基础 Cookie 写进平台 CookieManager（Android 桥接，桌面端为空操作） */
+async function ensureBaseCookies(domain: string): Promise<void> {
+  const agg = (
+    globalThis as {
+      agg?: { setSiteCookie?: (siteId: string, url: string, cookie: string) => Promise<unknown> };
+    }
+  ).agg;
+  try {
+    await agg?.setSiteCookie?.('sangtacviet', `https://${domain}/`, BASE_CK);
+  } catch {
+    /* 桌面端没有该桥接：session.fetch 自行管理分区 Cookie */
+  }
+}
+
+/**
+ * 串行执行读章事务；遇到瞬时风控码（尤其 code:7「要求 cookieenabled/reload」）时
+ * 按官方 v8 书源的做法切换镜像域名，每个域名重新写基础 Cookie + fresh grant。
+ */
 async function fetchReadSerialized(ctx: SiteCtx, url: string): Promise<StvReadResponse> {
   return serializeRead(async () => {
     let last: StvReadResponse | null = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const json = await fetchRead(ctx, url);
-      audit('read response', { code: json.code, err: json.err, attempt });
+    let lastError = '';
+    for (let i = 0; i < DOMAINS.length; i++) {
+      const domain = DOMAINS[i];
+      await ensureBaseCookies(domain);
+      let json: StvReadResponse;
+      try {
+        json = await fetchRead(ctx, url, domain);
+      } catch (e) {
+        lastError = e instanceof Error ? e.message : String(e);
+        audit('domain read error', { domain, error: lastError });
+        continue;
+      }
+      audit('read response', { code: json.code, err: json.err, domain, attempt: i });
       if (String(json.code) === '0') return json;
       last = json;
       if (!RETRY_CODES.has(String(json.code))) break;
-      audit('retry after transient code', { code: json.code, attempt });
+      audit('retry on next domain', { code: json.code, domain });
     }
-    throw new Error(`SangTacViet：${errorText(last)}`);
+    throw new Error(
+      last ? `SangTacViet：${errorText(last)}` : lastError || 'SangTacViet：接口暂时不可用',
+    );
   });
 }
 
@@ -264,15 +299,21 @@ function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
  * v8 App 协议读取一章。每章都 fresh grant，避免 key / readcontextid 跨会话失效。
  * 失败时直接抛出可读错误，不回退到旧的 Web POST 协议（会触发 reCAPTCHA）。
  */
-async function fetchRead(ctx: SiteCtx, url: string): Promise<StvReadResponse> {
+async function fetchRead(
+  ctx: SiteCtx,
+  url: string,
+  domain: string = DOMAINS[0],
+): Promise<StvReadResponse> {
   const parts = bookParts(url);
   if (!parts || !parts.chapterId) throw new Error('SangTacViet：无法识别章节地址');
-  const headers: Record<string, string> = { ...STV_APP_HEADERS, referer: url };
-  const tag = `${parts.host}/${parts.bookId}/${parts.chapterId}`;
+  const origin = `https://${domain}`;
+  const referer = `${origin}/truyen/${parts.host}/1/${parts.bookId}/${parts.chapterId}/`;
+  const headers: Record<string, string> = { ...STV_APP_HEADERS, origin, referer };
+  const tag = `${domain}|${parts.host}/${parts.bookId}/${parts.chapterId}`;
 
   // 步骤 1：取密钥脚本（响应下发 readcontextid，平台 CookieJar 自动保存）
   const grantUrl =
-    `${BASE}/io/grantcontext/context?hostid=${encodeURIComponent(parts.host)}` +
+    `${origin}/io/grantcontext/context?hostid=${encodeURIComponent(parts.host)}` +
     `&bookid=${encodeURIComponent(parts.bookId)}`;
   audit('grant start', { tag });
   const grant = await withTimeout(
@@ -294,7 +335,7 @@ async function fetchRead(ctx: SiteCtx, url: string): Promise<StvReadResponse> {
 
   // 步骤 3：带 key 读取章节正文
   const api =
-    `${BASE}/index.php?sajax=readchapter&h=${encodeURIComponent(parts.host)}` +
+    `${origin}/index.php?sajax=readchapter&h=${encodeURIComponent(parts.host)}` +
     `&bookid=${encodeURIComponent(parts.bookId)}&c=${encodeURIComponent(parts.chapterId)}` +
     `&key=${encodeURIComponent(key)}`;
   const res = await withTimeout(

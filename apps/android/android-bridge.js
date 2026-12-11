@@ -84,6 +84,9 @@
     clearSiteData: function (siteId) {
       return call('clearSiteData', [siteId]);
     },
+    setSiteCookie: function (siteId, url, cookie) {
+      return call('setSiteCookie', [siteId, url, cookie]);
+    },
     appInfo: function () {
       return call('appInfo', []);
     },
