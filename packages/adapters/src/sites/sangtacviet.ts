@@ -30,6 +30,11 @@ import { proxyImage } from '../image.ts';
  * 国内移动网络下 Web 通道（ctx.html → fetchHtml 桌面 UA、无 App 头）被地域分流，表现为
  * 「换源搜不到书」；App 通道放行，表现为「代理换源建立会话后，关代理仍能读原始中文」。
  * 故首页/搜索/详情/目录/正文全部统一走 appGet（ctx.request + App 头），不再用 ctx.html。
+ *
+ * 中文原名（2026-12-11 实测）：getchapterlist 的 JSON 除 data（越南语机翻名）外还有
+ * oridata（原始中文名），两者都是「卷-/-章节ID-/-名称-//-...」且按章节 ID 一一对应；
+ * readchapter 只返回 chaptername（越南语机翻名），没有中文字段。因此目录与阅读器标题
+ * 统一用 oridata，按章节 ID 替换；正文提取（<i t>）与 grant→key→read 事务完全不变。
  */
 
 const BASE = 'https://sangtacviet.pro';
@@ -183,6 +188,56 @@ function parseBookJson(raw: string): BookRef[] {
   return out;
 }
 
+/**
+ * 目录接口的中文原名缓存：书（host/bookId） → 章节ID → 中文名。
+ * 只用于目录列表与阅读器标题，和正文提取链路完全隔离。
+ */
+const chineseNames = new Map<string, Map<string, string>>();
+
+function tocKey(parts: { host: string; bookId: string }): string {
+  return `${parts.host}/${parts.bookId}`;
+}
+
+/** oridata 与 data 同构，按「章节ID」取中文原名（不按下标，避免顺序错位） */
+function parseOrigNames(raw: string | undefined): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!raw) return out;
+  for (const block of raw.split('-//-')) {
+    const fields = block.split('-/-');
+    if (fields.length < 3) continue;
+    const id = String(fields[1]).replace(/[^0-9]/g, '');
+    const name = clean(fields.slice(2).join('-/-'));
+    if (id && name && !out.has(id)) out.set(id, name);
+  }
+  return out;
+}
+
+/** 查缓存里的中文章节名；没有则返回空串，由调用方回退到 chaptername */
+function cachedChapterName(url: string): string {
+  const parts = bookParts(url);
+  if (!parts?.chapterId) return '';
+  return chineseNames.get(tocKey(parts))?.get(parts.chapterId) || '';
+}
+
+/**
+ * 冷启动（JS 上下文重建、缓存为空）时补拉一次目录以填充中文名。
+ * 只在正文已成功返回之后调用，带短超时且永不抛错，失败静默回退到越南语 chaptername。
+ * 该请求不经过 grantcontext，不会刷新 readcontextid。
+ */
+async function chineseChapterName(ctx: SiteCtx, url: string): Promise<string> {
+  const cached = cachedChapterName(url);
+  if (cached) return cached;
+  const parts = bookParts(url);
+  if (!parts) return '';
+  const bookUrl = `${BASE}/truyen/${parts.host}/1/${parts.bookId}/`;
+  try {
+    await withTimeout(loadChapterList(ctx, bookUrl), 8_000, '目录中文名');
+  } catch {
+    return '';
+  }
+  return cachedChapterName(url);
+}
+
 async function loadChapterList(ctx: SiteCtx, url: string): Promise<Chapter[]> {
   const parts = bookParts(url);
   if (!parts) return [];
@@ -195,13 +250,19 @@ async function loadChapterList(ctx: SiteCtx, url: string): Promise<Chapter[]> {
     headers: { ...STV_APP_HEADERS, referer: url },
     timeoutMs: 30_000,
   });
-  let json: { code?: unknown; data?: string };
+  let json: { code?: unknown; data?: string; oridata?: string };
   try {
-    json = JSON.parse(res.body) as { code?: unknown; data?: string };
+    json = JSON.parse(res.body) as { code?: unknown; data?: string; oridata?: string };
   } catch {
     return [];
   }
   if (!json.data) return [];
+  // oridata 是同一批章节的原始中文名；缓存起来供阅读器标题使用
+  const orig = parseOrigNames(json.oridata);
+  if (orig.size) {
+    chineseNames.set(tocKey(parts), orig);
+    audit('toc orig names', { key: tocKey(parts), count: orig.size });
+  }
   const out: Chapter[] = [];
   const seen = new Set<string>();
   for (const block of json.data.split('-//-')) {
@@ -212,7 +273,8 @@ async function loadChapterList(ctx: SiteCtx, url: string): Promise<Chapter[]> {
     const chapterUrl = `${BASE}/truyen/${parts.host}/1/${parts.bookId}/${chapterId}/`;
     if (seen.has(chapterUrl)) continue;
     seen.add(chapterUrl);
-    const title = clean(fields.slice(2).join('-/-')) || `第${out.length + 1}章`;
+    // 优先中文原名，回退越南语机翻名，最后才是序号占位
+    const title = orig.get(chapterId) || clean(fields.slice(2).join('-/-')) || `第${out.length + 1}章`;
     out.push({ title, url: chapterUrl });
   }
   return out;
@@ -610,8 +672,11 @@ const site: Site = {
     if (!paragraphs.length) {
       throw new Error('SangTacViet：接口返回里没有提取到中文正文');
     }
+    // 只替换标题：中文原名来自目录接口 oridata，正文仍是原来的 <i t> 提取结果
+    const origName = await chineseChapterName(ctx, url);
+    if (origName) audit('chapter title from oridata', origName);
     return {
-      title: clean(json.chaptername || '正文'),
+      title: origName || clean(json.chaptername || '正文'),
       paragraphs,
     };
   },

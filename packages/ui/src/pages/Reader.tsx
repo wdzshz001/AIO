@@ -58,6 +58,43 @@ function prettyTitle(t: string): string {
   return t.replace(/\s*[（(]\d+\s*\/\s*\d+[）)]\s*$/, '').trim();
 }
 
+/**
+ * 章节正文在途请求：切章时复用预取中的 Promise，不再重复进入书源的串行读章队列。
+ * key 与正文缓存共用 contentCacheKey，命中缓存 / 命中在途 / 现场加载三条路径统一。
+ */
+const inFlightChapters = new Map<string, Promise<ChapterContent>>();
+
+/**
+ * 调度「下一章」预取。只在 timer 真正触发、开始请求时登记 inFlight，
+ * 因此 effect cleanup 取消尚未启动的 timer 不会留下悬挂 Promise。
+ * 返回取消函数供 cleanup 使用；已开始的预取是跨章节共享资产，不取消。
+ */
+function scheduleNextChapter(
+  ctx: SiteCtx,
+  site: Site,
+  url: string,
+  delay: number,
+): () => void {
+  const key = contentCacheKey(site.id, url);
+  if (readContentCache(key) || inFlightChapters.has(key)) return () => undefined;
+  const timer = setTimeout(() => {
+    const pending = (async () => {
+      // 冷启动后内存为空但 IndexedDB 有缓存时，不要重复发网络请求
+      const hit = await getContentCache(key);
+      if (hit) return hit;
+      const c = await ctx.site.chapter(ctx, url);
+      if (c && !c.streaming) {
+        if (c.video) putMediaCache(key, c);
+        else void putContentCache(key, c);
+      }
+      return c;
+    })().finally(() => inFlightChapters.delete(key));
+    inFlightChapters.set(key, pending);
+    pending.catch(() => undefined);
+  }, delay);
+  return () => clearTimeout(timer);
+}
+
 const TRANSPARENT_IMG =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
@@ -229,11 +266,14 @@ export default function Reader({
 
   useEffect(() => {
     let alive = true;
+    let cancelPrefetch: () => void = () => undefined;
     setLoading(true);
     setError('');
     setPlayError('');
     setCountdown(null);
-    setContent(null);
+    // 不清空 content：命中缓存直接覆盖；未命中时由 loading 占位接管，避免切章闪白屏
+    // rendered 保证「换源 / 报错」等未渲染新章的路径不会残留上一章正文
+    let rendered = false;
     let announced = false;
     const announce = () => {
       if (announced) return;
@@ -242,6 +282,7 @@ export default function Reader({
       onContentReady?.();
     };
     const applyContent = (c: ChapterContent) => {
+      rendered = true;
       setContent(c);
       setLoading(false);
       announce();
@@ -272,16 +313,26 @@ export default function Reader({
         // 先读本地持久化缓存：重复打开/重启后也能秒开
         let cached = readContentCache(cacheKey) ?? readMediaCache(cacheKey);
         if (!cached) cached = await getContentCache(cacheKey);
-        if (cached && alive) {
+        // 预取正在取这一章：直接复用在途 Promise，不重复进入书源的串行读章队列
+        const pending = inFlightChapters.get(cacheKey);
+        if (!cached && pending) cached = await pending.catch(() => null);
+        if (!alive) return;
+        if (cached) {
           applyContent(cached);
           if (cached.images?.length && settings.network.imagePreload) {
             preloadImageWindow(cached.images, pageRef.current, 3, 1);
+          }
+          // 命中缓存也要续上预取链，否则下一章必然现场加载
+          const next = chapters[index + 1];
+          if (next && !cached.video && !cached.images?.length) {
+            cancelPrefetch = scheduleNextChapter(ctx, site, next.url, 800);
           }
           return;
         }
 
         const c = await ctx.site.chapter(ctx, chapter.url, (partial) => {
           if (!alive) return;
+          rendered = true;
           setContent(partial);
           setLoading(false);
           announce();
@@ -294,33 +345,10 @@ export default function Reader({
         // 预取：小说下一章正文、动画下一集页面；漫画预热当前页附近图片
         if (!c.video && !c.images?.length) {
           const next = chapters[index + 1];
-          if (next) {
-            setTimeout(() => {
-              const nextKey = contentCacheKey(site.id, next.url);
-              ctx.site
-                .chapter(ctx, next.url)
-                .then((nextContent) => {
-                  if (nextContent && !nextContent.streaming) {
-                    if (nextContent.video) putMediaCache(nextKey, nextContent);
-                    else void putContentCache(nextKey, nextContent);
-                  }
-                })
-                .catch(() => undefined);
-            }, 800);
-          }
+          if (next) cancelPrefetch = scheduleNextChapter(ctx, site, next.url, 800);
         } else if (c.video && !isAndroid) {
           const next = chapters[index + 1];
-          if (next) {
-            setTimeout(() => {
-              const nextKey = contentCacheKey(site.id, next.url);
-              ctx.site
-                .chapter(ctx, next.url)
-                .then((nextContent) => {
-                  if (nextContent?.video) putMediaCache(nextKey, nextContent);
-                })
-                .catch(() => undefined);
-            }, 1500);
-          }
+          if (next) cancelPrefetch = scheduleNextChapter(ctx, site, next.url, 1500);
         } else if (c.images?.length && settings.network.imagePreload) {
           preloadImageWindow(c.images, pageRef.current, 3, 1);
         }
@@ -337,11 +365,15 @@ export default function Reader({
         }
         setError(message);
       } finally {
-        if (alive) setLoading(false);
+        if (alive) {
+          setLoading(false);
+          if (!rendered) setContent(null);
+        }
       }
     })();
     return () => {
       alive = false;
+      cancelPrefetch();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx, chapter?.url, index, reloadNonce]);

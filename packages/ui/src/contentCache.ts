@@ -4,7 +4,8 @@ const DB_NAME = 'agg-content-cache';
 const DB_VERSION = 1;
 const STORE = 'chapters';
 const TTL_MS = 12 * 60 * 60_000;
-const MAX_ENTRIES = 80;
+/** 长篇来回翻章时不要挤掉前面的正文；每章中文正文约 10~25KB，400 条约十 MB */
+const MAX_ENTRIES = 400;
 
 interface CacheRecord {
   key: string;
