@@ -44,7 +44,7 @@
 
 ### Windows 免安装包
 
-- `npm run dist:win` → `release/聚合阅读-0.5.18-portable.exe`
+- `npm run dist:win` → `release/聚合阅读-0.5.19-portable.exe`
 - `apps/desktop/package.json` 内置 electron-builder `portable` 配置；本机无 GitHub Electron 下载网络，
   用 `electronDist: ../../node_modules/electron/dist` 走本地 Electron。
 - `winCodeSign` 在本机因无符号链接权限解压失败，暂时 `signAndEditExecutable: false`；
@@ -100,6 +100,15 @@
   在 system 之外只追加这一个根（不关闭证书校验），manifest 用 `android:networkSecurityConfig` 引用；
   同时页面通道 XHR 改绝对 URL、证书类直连失败不再试同域页面通道、`Invalid URL` 后续不再重复试，
   UI 层预取失败直接反馈而不再现场加载重跑一整条兜底链。
+  【可见性检测 0.5.19】证书修好后 `.pro/.com/.xyz/dns1` 的 grant 都 200，但 `chapterkey`
+  恒 `keyLen:0`，页面通道返回 `AGGERR|key 0`（len 12）。根因：站点在 12-12~12-13 更新了混淆
+  脚本，`chapterkey` 通过 `__defineGetter__` 写成 getter、读取时才计算，计算过程检查
+  `document.hidden`；页面不可见（后台/锁屏/隐藏 WebView）时拒绝产出 key。真实 Chromium
+  单变量验证：`hidden=true` → 0，`hidden=false` → 183。修复：直连 `evalChapterKey` 与页面通道
+  `pageScript` 在 eval 期间把 `document.hidden`/`visibilityState` 临时覆盖为前台，取完 key
+  按原 descriptor 恢复（几十毫秒窗口，脚本同步执行、无网络/定时器）。正文提取链路一行未动。
+  grant 响应长度随 `readcontextid` 变化（同一 rcid 复用同一份脚本），不是风控变体；带旧 rcid、
+  真机完整请求头均不影响解 key。
 - **阅读器目录**：`Reader` 顶栏目录按钮 + 搜索/当前章定位浮层。
 - **广告清洗**：`packages/adapters/src/textClean.ts` 提供 `cleanNovelParagraphs`，
   ttks / shuba69 / trxs 共用；处理本书首发/追书/本站网址/求票/域名等，
@@ -168,7 +177,7 @@
 - **Android**：已实现原生 WebView 壳（`apps/android`，Java，不需要 Capacitor）：
   `MainActivity` + `NativeAgg`（OkHttp/Cookie、隐藏 WebView、表单、媒体嗅探）
   + `MediaProxy`（127.0.0.1 图片/MP4 Range/m3u8 重写）。
-  APK：`release/agg-reader-0.5.18-android.apk`；构建工具 JDK21/SDK35/Gradle 8.10 已装在
+  APK：`release/agg-reader-0.5.19-android.apk`；构建工具 JDK21/SDK35/Gradle 8.10 已装在
   `C:\za\android-tools`。已在 x86 模拟器验证：首页、小说首页/详情/免费章节、搜索结果、
   漫画首页/详情/24 张原图阅读（1080×1620）。动画 Bangumi 接口在当前模拟器网络超时，
   视频链路未在真机验证。

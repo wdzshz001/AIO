@@ -395,13 +395,24 @@ try{
   var ctx=G(O+'/io/grantcontext/context?hostid='+H+'&bookid='+B);
   if(ctx.length<1000)return 'AGGERR|grant '+ctx.length;
   var k='',pa=window.app,pc=window.Capacitor;
+  var dH=Object.getOwnPropertyDescriptor(document,'hidden');
+  var dV=Object.getOwnPropertyDescriptor(document,'visibilityState');
   try{
+    // 隐藏 WebView 恒 hidden=true，新脚本会据此拒绝产出 chapterkey
+    Object.defineProperty(document,'hidden',{configurable:true,get:function(){return false}});
+    Object.defineProperty(document,'visibilityState',{configurable:true,get:function(){return 'visible'}});
     window.Capacitor={Plugins:{Http:{get:function(){return Promise.resolve({})}}},Platform:'android',isNativePlatform:function(){return true}};
     window.app={reader:{},net:{evalCookie:function(){}}};
     var ev=eval(ctx);
     k=(ev&&typeof ev==='string'&&ev.length>10)?ev:String(window.app.reader.chapterkey||'');
   }catch(e){return 'AGGERR|eval '+e}
-  finally{window.app=pa;window.Capacitor=pc;}
+  finally{
+    window.app=pa;window.Capacitor=pc;
+    try{
+      if(dH)Object.defineProperty(document,'hidden',dH);else Reflect.deleteProperty(document,'hidden');
+      if(dV)Object.defineProperty(document,'visibilityState',dV);else Reflect.deleteProperty(document,'visibilityState');
+    }catch(e2){}
+  }
   if(k.length<10)return 'AGGERR|key '+k.length;
   return G(O+'/index.php?sajax=readchapter&h='+H+'&bookid='+B+'&c='+C+'&key='+encodeURIComponent(k));
 }catch(e){return 'AGGERR|'+e}
@@ -505,11 +516,25 @@ interface StvAppStub {
   net: { evalCookie(): void };
 }
 
+/** 恢复 eval 期间临时改写的 document 可见性属性，不影响阅读器页面 */
+function restoreDocProp(doc: Document, name: string, own?: PropertyDescriptor): void {
+  try {
+    if (own) Object.defineProperty(doc, name, own);
+    else Reflect.deleteProperty(doc, name);
+  } catch {
+    /* 极少数 WebView 不允许删除：保留覆盖值，不影响后续章节 */
+  }
+}
+
 /**
  * grantcontext 返回的是服务端下发的混淆 JS，密钥不在明文里（由编码表动态解出），
- * 必须执行脚本：它通过 __defineGetter__ 把 key 写到 window.app.reader.chapterkey。
- * 这里用间接 eval 在全局作用域执行，并保存/恢复 window.app / window.Capacitor，
- * 避免污染阅读器页面本身。脚本当前不读 cookie、不发网络请求、不用定时器。
+ * 必须执行脚本：它通过 __defineGetter__ 把 key 写成 window.app.reader.chapterkey 的 getter，
+ * 读取 getter 时才计算，而计算过程会检查 document.hidden —— 页面不可见（后台、锁屏、
+ * 隐藏 WebView）时拒绝产出 key，表现为 grant 200 但 keyLen=0。
+ * 阅读器主 WebView 在部分 Android 生命周期下 hidden 恒为 true，页面通道的隐藏 WebView
+ * 更是必然 true。故执行期间把 hidden / visibilityState 临时覆盖为前台，取完 key 再按原
+ * descriptor 恢复。脚本同步执行、不发网络请求、不用定时器，覆盖窗口仅几十毫秒。
+ * 用间接 eval 在全局作用域执行，并保存/恢复 window.app / window.Capacitor，避免污染主页面。
  */
 function evalChapterKey(js: string): string {
   const w = window as Window & {
@@ -518,6 +543,9 @@ function evalChapterKey(js: string): string {
   };
   const prevApp = w.app;
   const prevCapacitor = w.Capacitor;
+  const doc = w.document;
+  const ownHidden = Object.getOwnPropertyDescriptor(doc, 'hidden');
+  const ownVisibility = Object.getOwnPropertyDescriptor(doc, 'visibilityState');
   w.Capacitor = {
     Plugins: { Http: { get: () => Promise.resolve({}) } },
     Platform: 'android',
@@ -525,9 +553,13 @@ function evalChapterKey(js: string): string {
   };
   w.app = { reader: {}, net: { evalCookie() {} } };
   try {
+    Object.defineProperty(doc, 'hidden', { configurable: true, get: () => false });
+    Object.defineProperty(doc, 'visibilityState', { configurable: true, get: () => 'visible' });
     (new Function('return eval(arguments[0])')).call(window, js);
     return String(w.app.reader.chapterkey ?? '');
   } finally {
+    restoreDocProp(doc, 'hidden', ownHidden);
+    restoreDocProp(doc, 'visibilityState', ownVisibility);
     w.app = prevApp;
     w.Capacitor = prevCapacitor;
   }
