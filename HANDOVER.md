@@ -44,7 +44,7 @@
 
 ### Windows 免安装包
 
-- `npm run dist:win` → `release/聚合阅读-0.5.19-portable.exe`
+- `npm run dist:win` → `release/聚合阅读-0.5.20-portable.exe`
 - `apps/desktop/package.json` 内置 electron-builder `portable` 配置；本机无 GitHub Electron 下载网络，
   用 `electronDist: ../../node_modules/electron/dist` 走本地 Electron。
 - `winCodeSign` 在本机因无符号链接权限解压失败，暂时 `signAndEditExecutable: false`；
@@ -109,6 +109,13 @@
   按原 descriptor 恢复（几十毫秒窗口，脚本同步执行、无网络/定时器）。正文提取链路一行未动。
   grant 响应长度随 `readcontextid` 变化（同一 rcid 复用同一份脚本），不是风控变体；带旧 rcid、
   真机完整请求头均不影响解 key。
+  【链条收敛与预取 0.5.20】真机日志显示 `.pro/.com/.xyz` 同时解析到 `103.82.20.93`（同一出口），
+  网络层超时时三者必然一起失败，旧实现仍逐个等 15s；页面通道 `pageEval timeout` 只在章内熔断，
+  每章又白等 30s。修复：网络层错误把同出口域名整组跳过，直接切 `dns1`；记住上次成功域名优先用；
+  页面通道超时/Invalid URL 提升为会话级熔断并解除 `preferPageChannel` 锁定。预取改走轻量通道
+  （单域名 12s 短超时、不轮换、不占满串行队列），失败立即兑现 null 让前台走完整加载，
+  再由后台按 4s/12s 退避重试填缓存；预取仍取 oridata 中文名，避免秒开时标题退回越南语。
+  `Site.chapter` 加可选 `opts.light`，其他书源忽略。
 - **阅读器目录**：`Reader` 顶栏目录按钮 + 搜索/当前章定位浮层。
 - **广告清洗**：`packages/adapters/src/textClean.ts` 提供 `cleanNovelParagraphs`，
   ttks / shuba69 / trxs 共用；处理本书首发/追书/本站网址/求票/域名等，
@@ -177,7 +184,7 @@
 - **Android**：已实现原生 WebView 壳（`apps/android`，Java，不需要 Capacitor）：
   `MainActivity` + `NativeAgg`（OkHttp/Cookie、隐藏 WebView、表单、媒体嗅探）
   + `MediaProxy`（127.0.0.1 图片/MP4 Range/m3u8 重写）。
-  APK：`release/agg-reader-0.5.19-android.apk`；构建工具 JDK21/SDK35/Gradle 8.10 已装在
+  APK：`release/agg-reader-0.5.20-android.apk`；构建工具 JDK21/SDK35/Gradle 8.10 已装在
   `C:\za\android-tools`。已在 x86 模拟器验证：首页、小说首页/详情/免费章节、搜索结果、
   漫画首页/详情/24 张原图阅读（1080×1620）。动画 Bangumi 接口在当前模拟器网络超时，
   视频链路未在真机验证。

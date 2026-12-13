@@ -293,7 +293,13 @@ export interface Site {
     bookUrl: string,
     onProgress?: (chapters: Chapter[]) => void,
   ): Promise<Chapter[]>;
-  chapter(ctx: SiteCtx, url: string, onPartial?: (content: ChapterContent) => void): Promise<ChapterContent>;
+  /** opts.light: 预取用的轻量路径，站点可返回更快但容错更低的结果；前台翻章始终用默认路径 */
+  chapter(
+    ctx: SiteCtx,
+    url: string,
+    onPartial?: (content: ChapterContent) => void,
+    opts?: { light?: boolean },
+  ): Promise<ChapterContent>;
 }
 
 /** 订阅源自动匹配配置，字段与 animeko `SelectorAutoMatchConfig` 对齐 */

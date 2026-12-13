@@ -208,78 +208,115 @@ const shuba69: Site = {
     const out: Chapter[] = [];
     const seen = new Set<string>();
 
-    // Chapter links are not hrefs; a page script decodes them from data-*.
-    // The script's XOR key and bit-rotation are randomized per page, so both
-    // are extracted from that page instead of being hard-coded.
-    const decodeChapters = (doc: Document): string[] => {
+    // 章节链接不是 href，而是页面脚本从 data-* 解码出的编号。脚本变体与参数逐页随机：
+    //   新变体 LCG：seed/imul/inc/sub 每页不同，base64 不反转；
+    //   旧变体 XOR：key 数组 + 位旋转，base64 反转。
+    // 两条分支都从当页脚本动态提取参数，并把脚本解出的分页 URL 模板带出来（不要硬编码）。
+    interface TocDecode {
+      urls: string[];
+      pageTpl?: [string, string, string];
+    }
+    const decodeChapters = (doc: Document): TocDecode => {
       const script = [...doc.querySelectorAll('script')]
         .map((s) => s.textContent ?? '')
         .find((s) => s.includes('getAttribute') && s.includes(".join('')"));
-      if (!script) return [];
+      if (!script) return { urls: [] };
       const m =
         /getElementById\("([^"]+)"\)[\s\S]*?getAttribute\("([^"]+)"\)\|\|''\)\+\[([\s\S]*?)\]\.join\(''\)/.exec(
           script,
         );
-      if (!m) return [];
+      if (!m) return { urls: [] };
       const el = doc.getElementById(m[1]);
-      if (!el) return [];
+      if (!el) return { urls: [] };
       const data = el.getAttribute(m[2]) ?? '';
       const parts = [...m[3].matchAll(/"([^"]*)"/g)].map((x) => x[1]);
-      if (!data) return [];
+      if (!data) return { urls: [] };
 
-      const keyM =
-        /var _\w+=\[((?:\(\d+[\^+\-*]\d+\))(?:,\((?:\d+[\^+\-*]\d+)\))*)\]/.exec(
-          script,
-        );
-      const rotM = /\(\((\w+)>>>(\d+)\)\|\(\1<<(\d+)\)\)&255/.exec(script);
-      if (!keyM || !rotM) return [];
-
-      const key: number[] = [];
-      for (const e of keyM[1].matchAll(/\((\d+)([\^+\-*])(\d+)\)/g)) {
-        const a = Number(e[1]);
-        const b = Number(e[3]);
-        key.push(e[2] === '^' ? a ^ b : e[2] === '+' ? a + b : e[2] === '-' ? a - b : a * b);
-      }
-      const rotate = Number(rotM[2]);
-      if (!key.length || !rotate) return [];
-
+      let decoded = '';
+      let variant = '';
       try {
-        const raw = atob((data + parts.join('')).split('').reverse().join(''));
-        const bytes: number[] = [];
-        for (let i = 0; i < raw.length; i++) {
-          let c = raw.charCodeAt(i);
-          c = ((c >>> rotate) | (c << (8 - rotate))) & 0xff;
-          bytes.push(c ^ key[i % key.length]);
+        const seedM = /=\s*(\d+)\s*>>>\s*0/.exec(script);
+        const mulM = /Math\.imul\([^,]+,\s*(\d+)\)/.exec(script);
+        const incM = /\+\s*(\d+)\)\s*>>>\s*0/.exec(script);
+        const subM = /&\s*255\)\)\s*-\s*(\d+)\s*\+\s*256/.exec(script);
+        if (seedM && mulM && incM && subM) {
+          variant = 'lcg';
+          const seed = Number(seedM[1]) >>> 0;
+          const mul = Number(mulM[1]);
+          const inc = Number(incM[1]);
+          const sub = Number(subM[1]);
+          const raw = atob(data + parts.join(''));
+          let st = seed;
+          for (let i = 0; i < raw.length; i++) {
+            st = (Math.imul(st, mul) + inc) >>> 0;
+            decoded += String.fromCharCode(
+              ((raw.charCodeAt(i) ^ ((st >>> 16) & 255)) - sub + 256) & 255,
+            );
+          }
+        } else {
+          const keyM =
+            /var _\w+=\[((?:\(\d+[\^+\-*]\d+\))(?:,\((?:\d+[\^+\-*]\d+)\))*)\]/.exec(
+              script,
+            );
+          const rotM = /\(\((\w+)>>>(\d+)\)\|\(\1<<(\d+)\)\)&255/.exec(script);
+          if (!keyM || !rotM) return { urls: [] };
+          variant = 'xor';
+          const key: number[] = [];
+          for (const e of keyM[1].matchAll(/\((\d+)([\^+\-*])(\d+)\)/g)) {
+            const a = Number(e[1]);
+            const b = Number(e[3]);
+            key.push(e[2] === '^' ? a ^ b : e[2] === '+' ? a + b : e[2] === '-' ? a - b : a * b);
+          }
+          const rotate = Number(rotM[2]);
+          if (!key.length || !rotate) return { urls: [] };
+          const raw = atob((data + parts.join('')).split('').reverse().join(''));
+          const bytes: number[] = [];
+          for (let i = 0; i < raw.length; i++) {
+            let c = raw.charCodeAt(i);
+            c = ((c >>> rotate) | (c << (8 - rotate))) & 0xff;
+            bytes.push(c ^ key[i % key.length]);
+          }
+          decoded = new TextDecoder().decode(Uint8Array.from(bytes));
         }
-        const decoded = new TextDecoder().decode(Uint8Array.from(bytes));
-        const dl = decoded.split('\n');
-        if (dl[0] !== '1') return [];
-        const prefix = dl[1] ?? '';
-        const suffix = dl[2] ?? '';
-        const nums = (dl[3] ?? '').split(',');
-        const urls: string[] = [];
-        let n = 0;
-        for (let i = 0; i < nums.length; i++) {
-          const delta = parseInt(nums[i], 36);
-          if (!Number.isFinite(delta)) continue;
-          n = i === 0 ? delta : n + delta;
-          urls.push(`${prefix}${n}${suffix}`);
-        }
-        return urls;
       } catch {
-        return [];
+        return { urls: [] };
       }
+
+      const dl = decoded.split('\n');
+      if (dl[0] !== '1') return { urls: [] };
+      const prefix = dl[1] ?? '';
+      const suffix = dl[2] ?? '';
+      const nums = (dl[3] ?? '').split(',');
+      const urls: string[] = [];
+      let n = 0;
+      for (let i = 0; i < nums.length; i++) {
+        const delta = parseInt(nums[i], 36);
+        if (!Number.isFinite(delta)) continue;
+        n = i === 0 ? delta : n + delta;
+        urls.push(`${prefix}${n}${suffix}`);
+      }
+      // dl[4]/[5]/[6] 是脚本自己的分页模板：第 1 页 + 后续页前缀 + 后缀
+      const pageTpl: [string, string, string] | undefined = dl[4]
+        ? [dl[4], dl[5] ?? '', dl[6] ?? '']
+        : undefined;
+      audit('chapters decoded', { variant, urls: urls.length, pageTpl: !!pageTpl });
+      return { urls, pageTpl };
     };
 
-    for (let page = 1; page <= 100; page++) {
-      const listUrl =
-        page === 1 ? `${BASE}/indexlist/${id}/` : `${BASE}/indexlist/${id}/${page}/`;
+    let pageTpl: [string, string, string] | undefined;
+    for (let page = 1; page <= 500; page++) {
+      const listUrl = pageTpl
+        ? ctx.abs(page === 1 ? pageTpl[0] : `${pageTpl[1]}${page}${pageTpl[2]}`) ??
+          `${BASE}/indexlist/${id}/${page === 1 ? '' : page + '/'}`
+        : `${BASE}/indexlist/${id}/${page === 1 ? '' : page + '/'}`;
       let doc: Document;
+      let urls: string[] = [];
       try {
         // Prefer OkHttp: raw HTML still has data-* (the page script removes it after render).
         ctx.clearCache?.();
         doc = await ctx.doc(listUrl);
-        if (!decodeChapters(doc).length) {
+        let decoded = decodeChapters(doc);
+        if (!decoded.urls.length) {
           // Android may get a Cloudflare page. Prime cookies in the hidden WebView,
           // then clear cache and fetch raw HTML again through OkHttp.
           audit('chapters prime render', { page });
@@ -290,7 +327,10 @@ const shuba69: Site = {
           });
           ctx.clearCache?.();
           doc = await ctx.doc(listUrl);
+          decoded = decodeChapters(doc);
         }
+        if (page === 1 && decoded.pageTpl) pageTpl = decoded.pageTpl;
+        urls = decoded.urls;
       } catch (e) {
         audit('chapters failed', {
           page,
@@ -298,7 +338,6 @@ const shuba69: Site = {
         });
         break;
       }
-      const urls = decodeChapters(doc);
       const titles = qsa(doc, '.ch-item').map((el) => clean(text(el)));
       audit('chapters page', {
         page,

@@ -61,13 +61,30 @@ function prettyTitle(t: string): string {
 /**
  * 章节正文在途请求：切章时复用预取中的 Promise，不再重复进入书源的串行读章队列。
  * key 与正文缓存共用 contentCacheKey，命中缓存 / 命中在途 / 现场加载三条路径统一。
+ * 在途 Promise 只代表"第一次轻量尝试"，失败立即兑现 null（不 reject）：前台 await 到
+ * null 就走自己的完整加载，既不会被预取的退避重试拖住，也不会把预取失败弹成当前章错误。
+ * 后台退避重试不登记在途，只安静写缓存，供稍后再翻到时秒开。
  */
-const inFlightChapters = new Map<string, Promise<ChapterContent>>();
+const inFlightChapters = new Map<string, Promise<ChapterContent | null>>();
+
+/** 一次轻量尝试：命中缓存直接返回，否则写缓存。失败向上抛，由调用方决定重试。 */
+async function tryPrefetchOnce(ctx: SiteCtx, key: string, url: string): Promise<ChapterContent> {
+  const hit = readContentCache(key) ?? (await getContentCache(key));
+  if (hit) return hit;
+  // 预取走轻量路径：站点不支持时忽略 opts，行为与以前一致
+  const c = await ctx.site.chapter(ctx, url, undefined, { light: true });
+  if (c && !c.streaming) {
+    if (c.video) putMediaCache(key, c);
+    else void putContentCache(key, c);
+  }
+  return c;
+}
 
 /**
  * 调度「下一章」预取。只在 timer 真正触发、开始请求时登记 inFlight，
  * 因此 effect cleanup 取消尚未启动的 timer 不会留下悬挂 Promise。
- * 返回取消函数供 cleanup 使用；已开始的预取是跨章节共享资产，不取消。
+ * 第一次尝试占在途（短超时，前台翻章可复用），失败后脱钩到后台按 4s/12s 退避重试两次，
+ * 全程不抛错、不弹 UI。返回取消函数供 cleanup 使用；已开始的预取是跨章节共享资产，不取消。
  */
 function scheduleNextChapter(
   ctx: SiteCtx,
@@ -78,19 +95,27 @@ function scheduleNextChapter(
   const key = contentCacheKey(site.id, url);
   if (readContentCache(key) || inFlightChapters.has(key)) return () => undefined;
   const timer = setTimeout(() => {
-    const pending = (async () => {
-      // 冷启动后内存为空但 IndexedDB 有缓存时，不要重复发网络请求
-      const hit = await getContentCache(key);
-      if (hit) return hit;
-      const c = await ctx.site.chapter(ctx, url);
-      if (c && !c.streaming) {
-        if (c.video) putMediaCache(key, c);
-        else void putContentCache(key, c);
+    const pending = (async (): Promise<ChapterContent | null> => {
+      try {
+        return await tryPrefetchOnce(ctx, key, url);
+      } catch {
+        // 后台静默退避重试，不登记在途：前台此时走自己的完整加载，互不拖累
+        void (async () => {
+          for (const wait of [4_000, 12_000]) {
+            await new Promise<void>((r) => setTimeout(r, wait));
+            if (readContentCache(key)) return;
+            try {
+              await tryPrefetchOnce(ctx, key, url);
+              return;
+            } catch {
+              /* 继续下一次退避 */
+            }
+          }
+        })();
+        return null;
       }
-      return c;
     })().finally(() => inFlightChapters.delete(key));
     inFlightChapters.set(key, pending);
-    pending.catch(() => undefined);
   }, delay);
   return () => clearTimeout(timer);
 }
@@ -314,10 +339,10 @@ export default function Reader({
         let cached = readContentCache(cacheKey) ?? readMediaCache(cacheKey);
         if (!cached) cached = await getContentCache(cacheKey);
         // 预取正在取这一章：直接复用在途 Promise，不重复进入书源的串行读章队列。
-        // 若预取已跑完一整条兜底链仍失败，把原因直接交给阅读器，不再现场加载一次
-        // （同一章重复 4 域名 × 2 通道只会等更久，且高频 grant 更容易触发风控）。
+        // 预取失败会兑现为 null（轻量短超时，最多等十几秒），此时前台走自己的完整加载，
+        // 且后台仍有退避重试在填缓存；失败结果不会被当成当前章的渲染错误。
         const pending = inFlightChapters.get(cacheKey);
-        if (!cached && pending) cached = await pending;
+        if (!cached && pending) cached = (await pending) ?? null;
         if (!alive) return;
         if (cached) {
           applyContent(cached);

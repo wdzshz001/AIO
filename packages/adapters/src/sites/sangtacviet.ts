@@ -45,6 +45,16 @@ const DOMAINS = [
   'sangtacviet.xyz',
   'dns1.stv-appdomain-00000001.org',
 ];
+/**
+ * 真机日志实测：.pro/.com/.xyz 同时解析到 103.82.20.93，属同一网络出口。
+ * 网络层失败（连接超时/断流）时三者必然一起失败，逐个重试只是把 15s 超时重复三次；
+ * 此时应整组跳过，直接切到 dns1 这个不同出口。
+ */
+const SAME_EXIT_DOMAIN = new Set(['sangtacviet.pro', 'sangtacviet.com', 'sangtacviet.xyz']);
+const isNetworkError = (msg: string): boolean =>
+  /failed to connect|timeout|timed out|unexpected end of stream|connection reset|ECONN|ENETUNREACH/i.test(
+    msg,
+  );
 /** 站点 code:7 要求客户端证明可写 cookie；官方 v8 书源全程带这组基础 Cookie */
 const BASE_CK = 'lang=zh; transmode=name; foreignlang=vi; cookieenabled=true';
 const APP_PACKAGE = 'com.sangtacviet.mobilereader';
@@ -335,6 +345,13 @@ const RETRY_CODES = new Set(['10002', '7', '5', '4002', '4005', '4008', '21', '2
 
 /** 直连被出口 IP 风控时，页面会话通道更可信；成功后本会话锁定，跳过必失败的直连 */
 let preferPageChannel = false;
+/** 上次读章成功的域名；下次开头优先复用，避免从已失效的出口重新试起 */
+let lastGoodDomain = '';
+/**
+ * 页面通道会话级熔断：pageEval 超时/Invalid URL/返回 HTML 说明隐藏 WebView 上下文
+ * 起不来，同一会话里换域名也起不来。旧实现只在本章内熔断，导致每章都白等 30s。
+ */
+let pageChannelBroken = false;
 
 function pageBridge():
   | ((pageUrl: string, script: string, timeoutMs?: number) => Promise<{ status: number; html: string }>)
@@ -447,59 +464,104 @@ async function fetchReadViaPage(url: string, domain: string): Promise<StvReadRes
  * 串行执行读章事务。每个域名先走 OkHttp 直连；非 0（尤其 code:7「要求
  * cookieenabled/reload」、code:5/4003）时改走页面会话通道，再不行才换镜像域名。
  * 页面通道成功后本会话锁定，后续章节直接进入该通道，省掉必失败的直连。
+ *
+ * light=true 是预取专用：只在上次可用域名（或首选域名）上做一次短超时直连，
+ * 不走页面通道、不轮换域名，失败快速返回。这样预取不会长期占用串行队列，
+ * 也不会用几分钟的兜底链拖慢前台翻章；失败交由 Reader 的退避重试处理。
  */
-async function fetchReadSerialized(ctx: SiteCtx, url: string): Promise<StvReadResponse> {
+async function fetchReadSerialized(
+  ctx: SiteCtx,
+  url: string,
+  light = false,
+): Promise<StvReadResponse> {
   return serializeRead(async () => {
     let last: StvReadResponse | null = null;
     let lastError = '';
     const canPage = pageBridge() !== null;
-    /** 隐藏 WebView 上下文不可用时，后续域名重试同一通道只是白等 1 秒 */
-    let pageChannelBroken = false;
-    for (let i = 0; i < DOMAINS.length; i++) {
-      const domain = DOMAINS[i];
+
+    // 上次成功的域名排到最前，省掉从已失效出口重试的时间
+    const order = lastGoodDomain
+      ? [lastGoodDomain, ...DOMAINS.filter((d) => d !== lastGoodDomain)]
+      : DOMAINS.slice();
+    /** 同一网络出口已确认不可达，跳过它的其余同出口域名 */
+    let sameExitDown = false;
+
+    const attempt = async (domain: string, viaPage: boolean): Promise<StvReadResponse | null> => {
+      try {
+        const json = viaPage
+          ? await fetchReadViaPage(url, domain)
+          : await fetchRead(ctx, url, domain, light);
+        audit('read response', {
+          code: json.code,
+          err: json.err,
+          domain,
+          via: viaPage ? 'page' : 'direct',
+          light,
+        });
+        return json;
+      } catch (e) {
+        lastError = e instanceof Error ? e.message : String(e);
+        audit('domain read error', { domain, via: viaPage ? 'page' : 'direct', error: lastError });
+        return null;
+      }
+    };
+
+    if (light) {
+      const domain = lastGoodDomain || DOMAINS[0];
+      await ensureBaseCookies(domain);
+      const json = await attempt(domain, false);
+      if (json && String(json.code) === '0') {
+        lastGoodDomain = domain;
+        return json;
+      }
+      if (json) last = json;
+      throw new Error(
+        last ? `SangTacViet：${errorText(last)}` : lastError || 'SangTacViet：预取暂不可用',
+      );
+    }
+
+    for (let i = 0; i < order.length; i++) {
+      const domain = order[i];
       await ensureBaseCookies(domain);
       lastError = '';
 
-      const attempt = async (viaPage: boolean): Promise<StvReadResponse | null> => {
-        try {
-          const json = viaPage
-            ? await fetchReadViaPage(url, domain)
-            : await fetchRead(ctx, url, domain);
-          audit('read response', {
-            code: json.code,
-            err: json.err,
-            domain,
-            attempt: i,
-            via: viaPage ? 'page' : 'direct',
-          });
-          return json;
-        } catch (e) {
-          lastError = e instanceof Error ? e.message : String(e);
-          audit('domain read error', { domain, via: viaPage ? 'page' : 'direct', error: lastError });
-          return null;
-        }
-      };
+      // 网络层失败已判定同一出口不可达：跳过 .pro/.com/.xyz 的其余域名
+      if (sameExitDown && SAME_EXIT_DOMAIN.has(domain)) {
+        audit('skip same-exit domain', { domain });
+        continue;
+      }
 
       let json: StvReadResponse | null = null;
-      if (!preferPageChannel) json = await attempt(false);
-      if (json && String(json.code) === '0') return json;
+      if (!preferPageChannel) json = await attempt(domain, false);
+      if (json && String(json.code) === '0') {
+        lastGoodDomain = domain;
+        return json;
+      }
       if (json) last = json;
       if (json && !RETRY_CODES.has(String(json.code))) break;
+
+      // 直连网络层失败：把同出口域名整组标记不可达
+      if (isNetworkError(lastError) && SAME_EXIT_DOMAIN.has(domain)) {
+        sameExitDown = true;
+        audit('same exit marked down', { domain, error: lastError.slice(0, 120) });
+      }
 
       // 直连若是 TLS 信任链失败，同域名的 WebView 页面通道也不可信，直接换域名
       const certFailed = /CertPathValidatorException|Trust anchor|SSLHandshakeException|certificate/i.test(lastError);
       if (canPage && !pageChannelBroken && !certFailed) {
         audit('switch to page channel', { domain, code: json?.code });
-        const paged = await attempt(true);
+        const paged = await attempt(domain, true);
         if (paged && String(paged.code) === '0') {
           preferPageChannel = true;
+          lastGoodDomain = domain;
           return paged;
         }
         if (paged) last = paged;
         if (paged && !RETRY_CODES.has(String(paged.code))) break;
-        // 页面上下文没建立起来（about:blank / 返回 HTML）时，后面域名同样会失败
-        if (/Invalid URL|Unexpected token '<'|pageEval timeout/i.test(lastError)) {
+        // 页面上下文没建立起来（about:blank / 返回 HTML / 超时）时，整会话熔断
+        if (/Invalid URL|Unexpected token '<'|pageEval timeout|AGGERR/i.test(lastError)) {
           pageChannelBroken = true;
+          preferPageChannel = false;
           audit('page channel disabled', { domain, error: lastError.slice(0, 120) });
         }
       }
@@ -584,6 +646,7 @@ async function fetchRead(
   ctx: SiteCtx,
   url: string,
   domain: string = DOMAINS[0],
+  light = false,
 ): Promise<StvReadResponse> {
   const parts = bookParts(url);
   if (!parts || !parts.chapterId) throw new Error('SangTacViet：无法识别章节地址');
@@ -591,6 +654,8 @@ async function fetchRead(
   const referer = `${origin}/truyen/${parts.host}/1/${parts.bookId}/${parts.chapterId}/`;
   const headers: Record<string, string> = { ...STV_APP_HEADERS, origin, referer };
   const tag = `${domain}|${parts.host}/${parts.bookId}/${parts.chapterId}`;
+  // 预取用短超时快速失败，避免一次预取占用串行队列几十秒
+  const timeoutMs = light ? 12_000 : 40_000;
 
   // 步骤 1：取密钥脚本（响应下发 readcontextid，平台 CookieJar 自动保存）
   const grantUrl =
@@ -598,8 +663,8 @@ async function fetchRead(
     `&bookid=${encodeURIComponent(parts.bookId)}`;
   audit('grant start', { tag });
   const grant = await withTimeout(
-    ctx.request(grantUrl, { method: 'GET', headers, timeoutMs: 40_000 }),
-    45_000,
+    ctx.request(grantUrl, { method: 'GET', headers, timeoutMs }),
+    timeoutMs + 3_000,
     '密钥请求',
   );
   audit('grant response', { tag, status: grant.status, len: grant.body.length });
@@ -620,8 +685,8 @@ async function fetchRead(
     `&bookid=${encodeURIComponent(parts.bookId)}&c=${encodeURIComponent(parts.chapterId)}` +
     `&key=${encodeURIComponent(key)}`;
   const res = await withTimeout(
-    ctx.request(api, { method: 'GET', headers, timeoutMs: 40_000 }),
-    45_000,
+    ctx.request(api, { method: 'GET', headers, timeoutMs }),
+    timeoutMs + 3_000,
     '章节请求',
   );
   audit('read raw', { tag, status: res.status, len: res.body.length });
@@ -706,16 +771,19 @@ const site: Site = {
     return loadChapterList(ctx, bookUrl);
   },
 
-  async chapter(ctx, url): Promise<ChapterContent> {
+  async chapter(ctx, url, _onPartial?, opts?): Promise<ChapterContent> {
     // v8 App 协议：grantcontext 取密钥 → readchapter GET；data 已含 <i t="原始中文">，
     // 不需要人工验证，也不需要解析章节页 DOM。
-    const json = await fetchReadSerialized(ctx, url);
+    const light = !!opts?.light;
+    const json = await fetchReadSerialized(ctx, url, light);
     const paragraphs = extractChinese(json.data || '');
-    audit('chapter parsed', { paragraphs: paragraphs.length });
+    audit('chapter parsed', { paragraphs: paragraphs.length, light });
     if (!paragraphs.length) {
       throw new Error('SangTacViet：接口返回里没有提取到中文正文');
     }
-    // 只替换标题：中文原名来自目录接口 oridata，正文仍是原来的 <i t> 提取结果
+    // 只替换标题：中文原名来自目录接口 oridata，正文仍是原来的 <i t> 提取结果。
+    // 目录请求不走 grantcontext、不占串行读章队列，且命中缓存后立即返回；
+    // 预取也必须取中文名，否则预取写入缓存的标题是越南语，翻章秒开时会显示错。
     const origName = await chineseChapterName(ctx, url);
     if (origName) audit('chapter title from oridata', origName);
     return {
