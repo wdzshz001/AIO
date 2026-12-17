@@ -375,6 +375,8 @@ function markSameExitDown(ms: number): void {
  * 旧实现整会话永久禁用，出口恢复后也再也不会尝试这条唯一备用通道。
  */
 let pageChannelDownUntil = 0;
+/** 备用域的页面通道单独计时：.pro 的 WebView 失败不代表 dns1 也起不来 */
+const domainPageDownUntil = new Map<string, number>();
 
 function pageBridge():
   | ((pageUrl: string, script: string, timeoutMs?: number) => Promise<{ status: number; html: string }>)
@@ -408,6 +410,27 @@ async function ensureBaseCookies(domain: string): Promise<void> {
     await agg?.setSiteCookie?.('sangtacviet', `https://${domain}/`, BASE_CK);
   } catch {
     /* 桌面端没有该桥接：session.fetch 自行管理分区 Cookie */
+  }
+}
+
+/**
+ * 备用域 dns1 由 Cloudflare 前置，readchapter 的会话校验需要站点页面下发的
+ * PHPSESSID / _ac 等 Cookie；只靠 App 基础 Cookie + grant 的 readcontextid 时
+ * 恒返回 code:7（{\"code\":7,\"time\":1000}）。直接读之前先取一次真实章节页，
+ * 让 CookieManager 带上完整浏览器会话。失败也不影响后续尝试。
+ */
+async function warmupBackupDomain(ctx: SiteCtx, url: string, domain: string): Promise<void> {
+  const parts = bookParts(url);
+  if (!parts?.chapterId) return;
+  const pageUrl = `https://${domain}/truyen/${parts.host}/1/${parts.bookId}/${parts.chapterId}/`;
+  try {
+    await withTimeout(appGet(ctx, pageUrl, pageUrl), 8_000, '备用域会话预热');
+    audit('backup domain warmed', { domain });
+  } catch (e) {
+    audit('backup domain warmup failed', {
+      domain,
+      error: e instanceof Error ? e.message.slice(0, 120) : String(e),
+    });
   }
 }
 
@@ -559,12 +582,18 @@ async function fetchReadSerialized(
         continue;
       }
 
+      // dns1 的 readchapter 需要页面会话 Cookie；预热一次再走 App 直连
+      if (!SAME_EXIT_DOMAIN.has(domain) && !preferPageChannel) {
+        await warmupBackupDomain(ctx, url, domain);
+      }
+
       let json: StvReadResponse | null = null;
       if (!preferPageChannel) json = await attempt(domain, false);
       if (json && String(json.code) === '0') {
         lastGoodDomain = domain;
         clearDomainDown(domain);
         pageChannelDownUntil = 0;
+        domainPageDownUntil.delete(domain);
         return json;
       }
       if (json) last = json;
@@ -583,7 +612,10 @@ async function fetchReadSerialized(
       // 证书链失败短期内不会自愈，同域名页面通道也不可信
       const certFailed = /CertPathValidatorException|Trust anchor|SSLHandshakeException|certificate/i.test(lastError);
       if (certFailed) markDomainDown(domain, 30_000);
-      if (canPage && Date.now() >= pageChannelDownUntil && !certFailed) {
+      const pageCooling = SAME_EXIT_DOMAIN.has(domain)
+        ? Date.now() < pageChannelDownUntil
+        : Date.now() < (domainPageDownUntil.get(domain) ?? 0);
+      if (canPage && !pageCooling && !certFailed) {
         audit('switch to page channel', { domain, code: json?.code });
         const paged = await attempt(domain, true);
         if (paged && String(paged.code) === '0') {
@@ -591,6 +623,7 @@ async function fetchReadSerialized(
           lastGoodDomain = domain;
           clearDomainDown(domain);
           pageChannelDownUntil = 0;
+          domainPageDownUntil.delete(domain);
           return paged;
         }
         if (paged) last = paged;
@@ -598,12 +631,13 @@ async function fetchReadSerialized(
         // 页面上下文没建立起来（about:blank / 返回 HTML / 超时）时暂停通道；
         // 60s 后允许再试，避免出口恢复后整会话都失去这条备用通道。
         if (/Invalid URL|Unexpected token '<'|pageEval timeout|AGGERR/i.test(lastError)) {
-          pageChannelDownUntil = Date.now() + 60_000;
+          if (SAME_EXIT_DOMAIN.has(domain)) pageChannelDownUntil = Date.now() + 60_000;
+          else domainPageDownUntil.set(domain, Date.now() + 30_000);
           preferPageChannel = false;
           audit('page channel paused', {
             domain,
             error: lastError.slice(0, 120),
-            cooldownMs: 60_000,
+            cooldownMs: SAME_EXIT_DOMAIN.has(domain) ? 60_000 : 30_000,
           });
         }
       }

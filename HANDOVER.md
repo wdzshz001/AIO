@@ -125,6 +125,16 @@
   证书链失败冷却 30s；页面通道由"整会话永久熔断"改为 60s 冷却后可重试。
   入口目录在 `.pro` 冷却时不再白等 8s 超时。dns1 的 `code:7` 会话绑定问题仍未解决，
   需单独验证（可能与 PHPSESSID/会话域有关）。
+  【dns1 code:7 定向排查与修复 0.5.22】用真实 Chrome + CDP 复现并做变量隔离：
+  grant 脚本只读 `window.app` / `window.Capacitor`（不读 document.cookie / location / Android 桥），
+  两域名都能产出合法长度的 key；code:7 的响应体固定为 `{"code":7,"time":1000}`（24 字节），
+  与日志 `len 24` 一致，属于**会话/key 校验失败**，不是 0.5.18 的 TLS 信任锚问题
+  （信任锚失败会在握手阶段抛 `CertPathValidatorException`，不可能返回业务 JSON）。
+  架构差异：`.pro/.com/.xyz` 是 nginx 直连，dns1 走 **Cloudflare** 前置
+  （`cf-cache-status: DYNAMIC`、`cf-ray`）。浏览器带完整页面 Cookie 时 dns1 的错误码
+  会从 code:7 变为 code:5/4002，提示会话 Cookie 参与校验。修复：切到 dns1 时先用
+  `appGet` 取一次真实章节页预热 PHPSESSID/_ac 等 Cookie 再走 grant+read；
+  页面通道改为按域名独立冷却，.pro 的 WebView 失败不再连带禁用 dns1 的备用通道。
 - **阅读器目录**：`Reader` 顶栏目录按钮 + 搜索/当前章定位浮层。
 - **广告清洗**：`packages/adapters/src/textClean.ts` 提供 `cleanNovelParagraphs`，
   ttks / shuba69 / trxs 共用；处理本书首发/追书/本站网址/求票/域名等，
