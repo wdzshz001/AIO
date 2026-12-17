@@ -715,8 +715,44 @@ function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
 }
 
 /**
- * v8 App 协议读取一章。每章都 fresh grant，避免 key / readcontextid 跨会话失效。
- * 失败时直接抛出可读错误，不回退到旧的 Web POST 协议（会触发 reCAPTCHA）。
+ * key 复用缓存。代码层已确认 grant 的 key 按「书 + 会话」派生，而非按章：
+ *  - grant URL 只有 hostid/bookid，没有 chapterId；
+ *  - 解 key 的混淆脚本执行时不读 location / document.cookie，明文里也没有章节号；
+ *  - 并发 grant 覆盖全局 readcontextid 会让前一章拿 code:10002 —— 说明它绑定会话而非章节。
+ * 因此同一会话内同一本书的后续章节可以复用同一个 key，省掉每章 ~300KB 的 grant
+ * 和十几秒的抖动。失效自愈：复用 read 返回会话类错误时清缓存、重新 grant 一次再读。
+ */
+interface CachedReadKey {
+  key: string;
+  at: number;
+}
+const readKeyCache = new Map<string, CachedReadKey>();
+/** 保守 TTL：覆盖正常连续翻章节奏；过期或会话失效都会自动重新 grant */
+const READ_KEY_TTL = 60_000;
+/**
+ * 复用失败熔断：若某本书连续 N 次复用都被判会话失效，说明 key 实际按章绑定
+ * （或该书环境不允许复用）。此时暂时禁用复用，回退到原来的每章 grant，
+ * 保证最坏情况也不比旧版更慢、更费流量。
+ */
+const reuseFailCount = new Map<string, number>();
+const reuseDisabledUntil = new Map<string, number>();
+const REUSE_FAIL_LIMIT = 2;
+const REUSE_DISABLE_MS = 5 * 60_000;
+
+function parseReadJson(body: string): StvReadResponse {
+  const raw = body.replace(/^\uFEFF/, '').trim();
+  const start = raw.indexOf('{');
+  try {
+    return JSON.parse(start >= 0 ? raw.slice(start) : raw) as StvReadResponse;
+  } catch {
+    throw new Error('SangTacViet：章节接口返回格式异常');
+  }
+}
+
+/**
+ * v8 App 协议读取一章。优先复用本书会话内已授权的 key（只需一次 read），
+ * 缓存未命中或失效时才走 grant → key → read。失败直接抛出可读错误，
+ * 不回退到旧的 Web POST 协议（会触发 reCAPTCHA）。
  */
 async function fetchRead(
   ctx: SiteCtx,
@@ -727,15 +763,60 @@ async function fetchRead(
 ): Promise<StvReadResponse> {
   const parts = bookParts(url);
   if (!parts || !parts.chapterId) throw new Error('SangTacViet：无法识别章节地址');
+  // 提前捕获，避免闭包内失去类型收窄
+  const { host, bookId, chapterId } = parts;
   const origin = `https://${domain}`;
-  const referer = `${origin}/truyen/${parts.host}/1/${parts.bookId}/${parts.chapterId}/`;
+  const referer = `${origin}/truyen/${host}/1/${bookId}/${chapterId}/`;
   const headers: Record<string, string> = { ...STV_APP_HEADERS, origin, referer };
-  const tag = `${domain}|${parts.host}/${parts.bookId}/${parts.chapterId}`;
-  // 预取用短超时快速失败，避免一次预取占用串行队列几十秒
-  // light 是预取：首次 12s 快速试水，后台退避重试可放宽到 20s / 30s
+  const tag = `${domain}|${host}/${bookId}/${chapterId}`;
+  // 预取首次 12s 快速试水，后台退避重试放宽到 20s / 30s
   const timeoutMs = light ? (lightTimeoutMs ?? 12_000) : 40_000;
+  const cacheKey = `${domain}|${host}|${bookId}`;
+  const apiOf = (key: string): string =>
+    `${origin}/index.php?sajax=readchapter&h=${encodeURIComponent(host)}` +
+    `&bookid=${encodeURIComponent(bookId)}&c=${encodeURIComponent(chapterId)}` +
+    `&key=${encodeURIComponent(key)}`;
 
-  // 步骤 1：取密钥脚本（响应下发 readcontextid，平台 CookieJar 自动保存）
+  // 复用路径：跳过 grant 直接 read，省掉每章 ~300KB 下载与 grant 抖动。
+  const reuseCooling = Date.now() < (reuseDisabledUntil.get(cacheKey) ?? 0);
+  const cached = readKeyCache.get(cacheKey);
+  if (cached && !reuseCooling && Date.now() - cached.at < READ_KEY_TTL) {
+    audit('key reuse try', { tag, ageMs: Date.now() - cached.at });
+    try {
+      const res = await withTimeout(
+        ctx.request(apiOf(cached.key), { method: 'GET', headers, timeoutMs }),
+        timeoutMs + 3_000,
+        '章节请求(复用key)',
+      );
+      audit('read raw', { tag, status: res.status, len: res.body.length, reused: true });
+      const json = parseReadJson(res.body);
+      if (String(json.code) === '0') {
+        // 成功即续期并清零失败计数：连续翻章期间一直复用，摊薄一次 grant 成本
+        cached.at = Date.now();
+        reuseFailCount.delete(cacheKey);
+        audit('key reuse hit', { tag });
+        return json;
+      }
+      audit('key reuse stale', { tag, code: json.code });
+      // 业务错误（章节锁定等）不代表 key 失效，交回上层，别白发一次 grant
+      if (!RETRY_CODES.has(String(json.code))) return json;
+      // 会话类失效：清缓存，回退到一次 fresh grant。连续失败则熔断复用。
+      readKeyCache.delete(cacheKey);
+      const fails = (reuseFailCount.get(cacheKey) ?? 0) + 1;
+      reuseFailCount.set(cacheKey, fails);
+      if (fails >= REUSE_FAIL_LIMIT) {
+        reuseDisabledUntil.set(cacheKey, Date.now() + REUSE_DISABLE_MS);
+        audit('key reuse disabled', { tag, fails, cooldownMs: REUSE_DISABLE_MS });
+      }
+    } catch (e) {
+      // 网络层失败不代表 key 失效：保留缓存，把原始错误透传给外层多路径兜底。
+      // 必须保留错误文案（failed to connect/timeout/end of stream），
+      // 外层 isNetworkError 依赖它来判定并冷却同一出口。
+      throw e instanceof Error ? e : new Error(String(e));
+    }
+  }
+
+  // 常规路径：grant → key → read
   const grantUrl =
     `${origin}/io/grantcontext/context?hostid=${encodeURIComponent(parts.host)}` +
     `&bookid=${encodeURIComponent(parts.bookId)}`;
@@ -750,31 +831,25 @@ async function fetchRead(
     throw new Error(`SangTacViet：密钥接口无有效返回（HTTP ${grant.status}, ${grant.body.length} B）`);
   }
 
-  // 步骤 2：本地执行脚本解出 chapterkey
   const key = evalChapterKey(grant.body);
   audit('grant key', { tag, keyLen: key.length });
   if (key.length < 10) {
     throw new Error('SangTacViet：未能从密钥脚本解出 chapterkey');
   }
 
-  // 步骤 3：带 key 读取章节正文
-  const api =
-    `${origin}/index.php?sajax=readchapter&h=${encodeURIComponent(parts.host)}` +
-    `&bookid=${encodeURIComponent(parts.bookId)}&c=${encodeURIComponent(parts.chapterId)}` +
-    `&key=${encodeURIComponent(key)}`;
   const res = await withTimeout(
-    ctx.request(api, { method: 'GET', headers, timeoutMs }),
+    ctx.request(apiOf(key), { method: 'GET', headers, timeoutMs }),
     timeoutMs + 3_000,
     '章节请求',
   );
   audit('read raw', { tag, status: res.status, len: res.body.length });
-  const raw = res.body.replace(/^\uFEFF/, '').trim();
-  const start = raw.indexOf('{');
-  try {
-    return JSON.parse(start >= 0 ? raw.slice(start) : raw) as StvReadResponse;
-  } catch {
-    throw new Error('SangTacViet：章节接口返回格式异常');
+  const json = parseReadJson(res.body);
+  // 只有成功才缓存 key：失败时会话可能已轮换，缓存旧 key 反而拖慢下一章
+  if (String(json.code) === '0') {
+    readKeyCache.set(cacheKey, { key, at: Date.now() });
+    audit('key cached', { tag, ttlMs: READ_KEY_TTL });
   }
+  return json;
 }
 
 const site: Site = {

@@ -135,6 +135,14 @@
   会从 code:7 变为 code:5/4002，提示会话 Cookie 参与校验。修复：切到 dns1 时先用
   `appGet` 取一次真实章节页预热 PHPSESSID/_ac 等 Cookie 再走 grant+read；
   页面通道改为按域名独立冷却，.pro 的 WebView 失败不再连带禁用 dns1 的备用通道。
+  【key 复用加速 0.5.23】代码层确认 grant 的 key 按「书+会话」派生而非按章：grant URL 只有
+  hostid/bookid（无 chapterId）、解 key 脚本不含章节号且不读 location/document.cookie、
+  并发 grant 覆盖全局 readcontextid 才导致前一章 code:10002。原实现每章都 fresh grant
+  （~300KB + 慢网 18s）是纯浪费。改为按 `域|host|bookId` 缓存 key（TTL 60s），
+  后续章节跳过 grant 直接 read（~60KB、1-2s），成功即续期；会话类失效（RETRY_CODES）
+  自动清缓存回退一次 fresh grant，连续 2 次失效则熔断复用 5 分钟（防万一是按章绑定时
+  反而更慢）；网络层错误保留缓存并透传原文案给 isNetworkError 判定同出口冷却。
+  只动请求编排，正文 `<i t>` 提取链路不变。
 - **阅读器目录**：`Reader` 顶栏目录按钮 + 搜索/当前章定位浮层。
 - **广告清洗**：`packages/adapters/src/textClean.ts` 提供 `cleanNovelParagraphs`，
   ttks / shuba69 / trxs 共用；处理本书首发/追书/本站网址/求票/域名等，
