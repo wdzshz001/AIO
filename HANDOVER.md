@@ -44,7 +44,7 @@
 
 ### Windows 免安装包
 
-- `npm run dist:win` → `release/聚合阅读-0.5.20-portable.exe`
+- `npm run dist:win` → `release/聚合阅读-0.5.21-portable.exe`
 - `apps/desktop/package.json` 内置 electron-builder `portable` 配置；本机无 GitHub Electron 下载网络，
   用 `electronDist: ../../node_modules/electron/dist` 走本地 Electron。
 - `winCodeSign` 在本机因无符号链接权限解压失败，暂时 `signAndEditExecutable: false`；
@@ -116,6 +116,15 @@
   （单域名 12s 短超时、不轮换、不占满串行队列），失败立即兑现 null 让前台走完整加载，
   再由后台按 4s/12s 退避重试填缓存；预取仍取 oridata 中文名，避免秒开时标题退回越南语。
   `Site.chapter` 加可选 `opts.light`，其他书源忽略。
+  【预取递进与失败冷却 0.5.21】12-17 真机日志：第 69 章 grantcontext 从 start 到 response
+  用 18s，而 `light` 硬编码 12s 超时，三次预取全部在整 12s 超时；后台退避重试仍用
+  `light:true`，超时预算不变，等于把必然失败的尝试重复三遍 —— 这是"一章秒开、一章要等"
+  在 0.5.20 后依旧存在的主因。修复：`Site.chapter` 加 `opts.lightTimeoutMs`，预取首次 12s、
+  后台两次退避改 20s/30s（仍单域名、不走页面通道、不阻塞前台）。同时按域名记录失败冷却：
+  完整读取确认同出口网络故障后 `.pro/.com/.xyz` 整组冷却 20s，dns1 的 `code:7` 冷却 15s，
+  证书链失败冷却 30s；页面通道由"整会话永久熔断"改为 60s 冷却后可重试。
+  入口目录在 `.pro` 冷却时不再白等 8s 超时。dns1 的 `code:7` 会话绑定问题仍未解决，
+  需单独验证（可能与 PHPSESSID/会话域有关）。
 - **阅读器目录**：`Reader` 顶栏目录按钮 + 搜索/当前章定位浮层。
 - **广告清洗**：`packages/adapters/src/textClean.ts` 提供 `cleanNovelParagraphs`，
   ttks / shuba69 / trxs 共用；处理本书首发/追书/本站网址/求票/域名等，
@@ -184,7 +193,7 @@
 - **Android**：已实现原生 WebView 壳（`apps/android`，Java，不需要 Capacitor）：
   `MainActivity` + `NativeAgg`（OkHttp/Cookie、隐藏 WebView、表单、媒体嗅探）
   + `MediaProxy`（127.0.0.1 图片/MP4 Range/m3u8 重写）。
-  APK：`release/agg-reader-0.5.20-android.apk`；构建工具 JDK21/SDK35/Gradle 8.10 已装在
+  APK：`release/agg-reader-0.5.21-android.apk`；构建工具 JDK21/SDK35/Gradle 8.10 已装在
   `C:\za\android-tools`。已在 x86 模拟器验证：首页、小说首页/详情/免费章节、搜索结果、
   漫画首页/详情/24 张原图阅读（1080×1620）。动画 Bangumi 接口在当前模拟器网络超时，
   视频链路未在真机验证。

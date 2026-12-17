@@ -239,20 +239,26 @@ async function chineseChapterName(ctx: SiteCtx, url: string): Promise<string> {
   if (cached) return cached;
   const parts = bookParts(url);
   if (!parts) return '';
-  const bookUrl = `${BASE}/truyen/${parts.host}/1/${parts.bookId}/`;
+  // 正文刚在备用域成功时，目录也走同一域名，避免 .pro 冷却期白等 8s 或标题退回越南语
+  const domain = lastGoodDomain || new URL(BASE).host;
+  const bookUrl = `https://${domain}/truyen/${parts.host}/1/${parts.bookId}/`;
   try {
-    await withTimeout(loadChapterList(ctx, bookUrl), 8_000, '目录中文名');
+    await withTimeout(loadChapterList(ctx, bookUrl, domain), 8_000, '目录中文名');
   } catch {
     return '';
   }
   return cachedChapterName(url);
 }
 
-async function loadChapterList(ctx: SiteCtx, url: string): Promise<Chapter[]> {
+async function loadChapterList(
+  ctx: SiteCtx,
+  url: string,
+  domain: string = new URL(BASE).host,
+): Promise<Chapter[]> {
   const parts = bookParts(url);
   if (!parts) return [];
   const api =
-    `${BASE}/index.php?ngmar=chapterlist&h=${encodeURIComponent(parts.host)}` +
+    `https://${domain}/index.php?ngmar=chapterlist&h=${encodeURIComponent(parts.host)}` +
     `&bookid=${encodeURIComponent(parts.bookId)}&sajax=getchapterlist&force=true`;
   await ensureBaseCookies(new URL(api).host);
   const res = await ctx.request(api, {
@@ -348,10 +354,27 @@ let preferPageChannel = false;
 /** 上次读章成功的域名；下次开头优先复用，避免从已失效的出口重新试起 */
 let lastGoodDomain = '';
 /**
- * 页面通道会话级熔断：pageEval 超时/Invalid URL/返回 HTML 说明隐藏 WebView 上下文
- * 起不来，同一会话里换域名也起不来。旧实现只在本章内熔断，导致每章都白等 30s。
+ * 域名级失败冷却。日志里同一出口的 grant 在几分钟内被反复重试（每次 300KB+），
+ * 既拖慢翻章又持续给已过载的链路加压。确认故障后短暂跳过该域名/整组同出口域名。
+ * 注意：只由「完整读取」的失败触发；预取的 12s 超时是本地预算，不代表域名真的挂了。
  */
-let pageChannelBroken = false;
+const domainDownUntil = new Map<string, number>();
+const isDomainCooling = (domain: string): boolean =>
+  (domainDownUntil.get(domain) ?? 0) > Date.now();
+function markDomainDown(domain: string, ms: number): void {
+  domainDownUntil.set(domain, Date.now() + ms);
+}
+function clearDomainDown(domain: string): void {
+  domainDownUntil.delete(domain);
+}
+function markSameExitDown(ms: number): void {
+  for (const d of SAME_EXIT_DOMAIN) markDomainDown(d, ms);
+}
+/**
+ * 页面通道熔断改为带冷却：pageEval 超时/Invalid URL 说明隐藏 WebView 上下文暂时起不来。
+ * 旧实现整会话永久禁用，出口恢复后也再也不会尝试这条唯一备用通道。
+ */
+let pageChannelDownUntil = 0;
 
 function pageBridge():
   | ((pageUrl: string, script: string, timeoutMs?: number) => Promise<{ status: number; html: string }>)
@@ -473,6 +496,7 @@ async function fetchReadSerialized(
   ctx: SiteCtx,
   url: string,
   light = false,
+  lightTimeoutMs?: number,
 ): Promise<StvReadResponse> {
   return serializeRead(async () => {
     let last: StvReadResponse | null = null;
@@ -483,14 +507,12 @@ async function fetchReadSerialized(
     const order = lastGoodDomain
       ? [lastGoodDomain, ...DOMAINS.filter((d) => d !== lastGoodDomain)]
       : DOMAINS.slice();
-    /** 同一网络出口已确认不可达，跳过它的其余同出口域名 */
-    let sameExitDown = false;
 
     const attempt = async (domain: string, viaPage: boolean): Promise<StvReadResponse | null> => {
       try {
         const json = viaPage
           ? await fetchReadViaPage(url, domain)
-          : await fetchRead(ctx, url, domain, light);
+          : await fetchRead(ctx, url, domain, light, lightTimeoutMs);
         audit('read response', {
           code: json.code,
           err: json.err,
@@ -508,10 +530,16 @@ async function fetchReadSerialized(
 
     if (light) {
       const domain = lastGoodDomain || DOMAINS[0];
+      // 出口刚被完整读取判定故障时不要撞墙：快速失败，交给后台退避重试
+      if (isDomainCooling(domain)) {
+        audit('prefetch skipped in cooldown', { domain });
+        throw new Error('SangTacViet：出口暂时不可用，稍后重试');
+      }
       await ensureBaseCookies(domain);
       const json = await attempt(domain, false);
       if (json && String(json.code) === '0') {
         lastGoodDomain = domain;
+        clearDomainDown(domain);
         return json;
       }
       if (json) last = json;
@@ -525,9 +553,9 @@ async function fetchReadSerialized(
       await ensureBaseCookies(domain);
       lastError = '';
 
-      // 网络层失败已判定同一出口不可达：跳过 .pro/.com/.xyz 的其余域名
-      if (sameExitDown && SAME_EXIT_DOMAIN.has(domain)) {
-        audit('skip same-exit domain', { domain });
+      // 冷却期内直接跳过：整组同出口故障 / dns1 的 code:7 都不值得反复重试
+      if (isDomainCooling(domain)) {
+        audit('skip domain in cooldown', { domain });
         continue;
       }
 
@@ -535,34 +563,48 @@ async function fetchReadSerialized(
       if (!preferPageChannel) json = await attempt(domain, false);
       if (json && String(json.code) === '0') {
         lastGoodDomain = domain;
+        clearDomainDown(domain);
+        pageChannelDownUntil = 0;
         return json;
       }
       if (json) last = json;
       if (json && !RETRY_CODES.has(String(json.code))) break;
 
-      // 直连网络层失败：把同出口域名整组标记不可达
+      // 直连网络层失败：把同出口域名整组冷却，避免 15s 连接超时重复三次
       if (isNetworkError(lastError) && SAME_EXIT_DOMAIN.has(domain)) {
-        sameExitDown = true;
-        audit('same exit marked down', { domain, error: lastError.slice(0, 120) });
+        markSameExitDown(20_000);
+        audit('same exit marked down', { domain, error: lastError.slice(0, 120), cooldownMs: 20_000 });
       }
-
-      // 直连若是 TLS 信任链失败，同域名的 WebView 页面通道也不可信，直接换域名
+      // dns1 的 grant 正常但 readchapter 恒 code:7：会话绑定问题，短时内不要每章都重试
+      if (json && String(json.code) === '7' && !SAME_EXIT_DOMAIN.has(domain)) {
+        markDomainDown(domain, 15_000);
+        audit('domain code7 cooldown', { domain, cooldownMs: 15_000 });
+      }
+      // 证书链失败短期内不会自愈，同域名页面通道也不可信
       const certFailed = /CertPathValidatorException|Trust anchor|SSLHandshakeException|certificate/i.test(lastError);
-      if (canPage && !pageChannelBroken && !certFailed) {
+      if (certFailed) markDomainDown(domain, 30_000);
+      if (canPage && Date.now() >= pageChannelDownUntil && !certFailed) {
         audit('switch to page channel', { domain, code: json?.code });
         const paged = await attempt(domain, true);
         if (paged && String(paged.code) === '0') {
           preferPageChannel = true;
           lastGoodDomain = domain;
+          clearDomainDown(domain);
+          pageChannelDownUntil = 0;
           return paged;
         }
         if (paged) last = paged;
         if (paged && !RETRY_CODES.has(String(paged.code))) break;
-        // 页面上下文没建立起来（about:blank / 返回 HTML / 超时）时，整会话熔断
+        // 页面上下文没建立起来（about:blank / 返回 HTML / 超时）时暂停通道；
+        // 60s 后允许再试，避免出口恢复后整会话都失去这条备用通道。
         if (/Invalid URL|Unexpected token '<'|pageEval timeout|AGGERR/i.test(lastError)) {
-          pageChannelBroken = true;
+          pageChannelDownUntil = Date.now() + 60_000;
           preferPageChannel = false;
-          audit('page channel disabled', { domain, error: lastError.slice(0, 120) });
+          audit('page channel paused', {
+            domain,
+            error: lastError.slice(0, 120),
+            cooldownMs: 60_000,
+          });
         }
       }
       audit('retry on next domain', { code: json?.code ?? last?.code, domain });
@@ -647,6 +689,7 @@ async function fetchRead(
   url: string,
   domain: string = DOMAINS[0],
   light = false,
+  lightTimeoutMs?: number,
 ): Promise<StvReadResponse> {
   const parts = bookParts(url);
   if (!parts || !parts.chapterId) throw new Error('SangTacViet：无法识别章节地址');
@@ -655,7 +698,8 @@ async function fetchRead(
   const headers: Record<string, string> = { ...STV_APP_HEADERS, origin, referer };
   const tag = `${domain}|${parts.host}/${parts.bookId}/${parts.chapterId}`;
   // 预取用短超时快速失败，避免一次预取占用串行队列几十秒
-  const timeoutMs = light ? 12_000 : 40_000;
+  // light 是预取：首次 12s 快速试水，后台退避重试可放宽到 20s / 30s
+  const timeoutMs = light ? (lightTimeoutMs ?? 12_000) : 40_000;
 
   // 步骤 1：取密钥脚本（响应下发 readcontextid，平台 CookieJar 自动保存）
   const grantUrl =
@@ -775,7 +819,7 @@ const site: Site = {
     // v8 App 协议：grantcontext 取密钥 → readchapter GET；data 已含 <i t="原始中文">，
     // 不需要人工验证，也不需要解析章节页 DOM。
     const light = !!opts?.light;
-    const json = await fetchReadSerialized(ctx, url, light);
+    const json = await fetchReadSerialized(ctx, url, light, opts?.lightTimeoutMs);
     const paragraphs = extractChinese(json.data || '');
     audit('chapter parsed', { paragraphs: paragraphs.length, light });
     if (!paragraphs.length) {

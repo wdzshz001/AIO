@@ -293,12 +293,15 @@ export interface Site {
     bookUrl: string,
     onProgress?: (chapters: Chapter[]) => void,
   ): Promise<Chapter[]>;
-  /** opts.light: 预取用的轻量路径，站点可返回更快但容错更低的结果；前台翻章始终用默认路径 */
+  /**
+   * opts.light: 预取用的轻量路径，站点可返回更快但容错更低的结果；前台翻章始终用默认路径。
+   * opts.lightTimeoutMs: 轻量路径的单步超时预算，后台退避重试可逐次放宽；站点不支持时忽略。
+   */
   chapter(
     ctx: SiteCtx,
     url: string,
     onPartial?: (content: ChapterContent) => void,
-    opts?: { light?: boolean },
+    opts?: { light?: boolean; lightTimeoutMs?: number },
   ): Promise<ChapterContent>;
 }
 

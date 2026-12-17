@@ -67,12 +67,26 @@ function prettyTitle(t: string): string {
  */
 const inFlightChapters = new Map<string, Promise<ChapterContent | null>>();
 
+/**
+ * 预取单步超时递进：首次 12s 保持轻量，后台退避两次分别放宽到 20s / 30s。
+ * 真机日志里 grantcontext 可能需要 18s，固定 12s 会让三次重试做同样的无效功。
+ */
+const PREFETCH_TIMEOUTS = [12_000, 20_000, 30_000] as const;
+
 /** 一次轻量尝试：命中缓存直接返回，否则写缓存。失败向上抛，由调用方决定重试。 */
-async function tryPrefetchOnce(ctx: SiteCtx, key: string, url: string): Promise<ChapterContent> {
+async function tryPrefetchOnce(
+  ctx: SiteCtx,
+  key: string,
+  url: string,
+  timeoutMs: number = PREFETCH_TIMEOUTS[0],
+): Promise<ChapterContent> {
   const hit = readContentCache(key) ?? (await getContentCache(key));
   if (hit) return hit;
   // 预取走轻量路径：站点不支持时忽略 opts，行为与以前一致
-  const c = await ctx.site.chapter(ctx, url, undefined, { light: true });
+  const c = await ctx.site.chapter(ctx, url, undefined, {
+    light: true,
+    lightTimeoutMs: timeoutMs,
+  });
   if (c && !c.streaming) {
     if (c.video) putMediaCache(key, c);
     else void putContentCache(key, c);
@@ -101,11 +115,13 @@ function scheduleNextChapter(
       } catch {
         // 后台静默退避重试，不登记在途：前台此时走自己的完整加载，互不拖累
         void (async () => {
-          for (const wait of [4_000, 12_000]) {
-            await new Promise<void>((r) => setTimeout(r, wait));
+          // 退避间隔不变，但每次给站点更长的超时预算：慢网下 grantcontext 可能要 18s
+          const waits = [4_000, 12_000];
+          for (let i = 1; i < PREFETCH_TIMEOUTS.length; i++) {
+            await new Promise<void>((r) => setTimeout(r, waits[i - 1] ?? 12_000));
             if (readContentCache(key)) return;
             try {
-              await tryPrefetchOnce(ctx, key, url);
+              await tryPrefetchOnce(ctx, key, url, PREFETCH_TIMEOUTS[i]);
               return;
             } catch {
               /* 继续下一次退避 */
