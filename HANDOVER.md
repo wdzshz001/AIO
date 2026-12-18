@@ -143,6 +143,14 @@
   自动清缓存回退一次 fresh grant，连续 2 次失效则熔断复用 5 分钟（防万一是按章绑定时
   反而更慢）；网络层错误保留缓存并透传原文案给 isNetworkError 判定同出口冷却。
   只动请求编排，正文 `<i t>` 提取链路不变。
+  【VIP 章处理 0.5.24】真机日志出现 `code:12`（"请登录阅读起点 VIP 章节"）。实测确认：
+  目录里该章标记就是 `vip`（严格按 `ID-/-名称-/-标记` 解析，标记属于前面的 ID），
+  站点源码 `handlingReadException` 对 code:12 的处理就是弹登录框——是站点账号级付费墙，
+  匿名 App 通道无法解锁（fresh grant 的 key 正常、read 仍恒定 code:12，换域名/通道无效）。
+  浏览器"直接进能看"是因为有 STV 登录态。修复：errorText 给 code:12/13 中文文案
+  （含"登录/订阅"以命中 Reader 的 paidOrApp → 自动换源）；chapter() 在非 0 码时先抛
+  可读文案，不再误报"没有提取到中文正文"；会话级 VIP 章冷却 10 分钟，避免退避重试与
+  翻章反复白发 300KB grant。正文 `<i t>` 提取链路不变。
 - **阅读器目录**：`Reader` 顶栏目录按钮 + 搜索/当前章定位浮层。
 - **广告清洗**：`packages/adapters/src/textClean.ts` 提供 `cleanNovelParagraphs`，
   ttks / shuba69 / trxs 共用；处理本书首发/追书/本站网址/求票/域名等，

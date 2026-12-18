@@ -326,6 +326,11 @@ function errorText(json: StvReadResponse | null): string {
   const code = String(json?.code ?? '');
   const err = clean(json?.err || '');
   const suffix = err ? `（${err}）` : '';
+  if (code === '12' || code === '13') {
+    // 站点对起点 VIP 章要求登录 STV 账号，匿名 App 通道拿不到。
+    // 文案里带「登录/订阅」让 Reader 的 paidOrApp 判定命中并触发自动换源。
+    return '该章节为起点 VIP，需登录 STV 账号订阅后阅读' + suffix;
+  }
   if (code === '10002') return '章节密钥已失效，请重新打开本章' + suffix;
   if (code === '7') return '站点要求重新建立会话' + suffix;
   if (code === '5') return '站点会话校验失败，请重试' + suffix;
@@ -522,6 +527,15 @@ async function fetchReadSerialized(
   lightTimeoutMs?: number,
 ): Promise<StvReadResponse> {
   return serializeRead(async () => {
+    // VIP 章短期冷却：命中直接抛可读文案，不再白发 grant（换源由 Reader 处理）
+    const vp = bookParts(url);
+    const vipKey = `${vp?.host ?? ''}|${vp?.chapterId ?? ''}`;
+    const vipUntil = vipChapterUntil.get(vipKey) ?? 0;
+    if (Date.now() < vipUntil) {
+      audit('vip chapter cached skip', { key: vipKey });
+      throw new Error('SangTacViet：该章节为起点 VIP，需登录 STV 账号订阅后阅读');
+    }
+
     let last: StvReadResponse | null = null;
     let lastError = '';
     const canPage = pageBridge() !== null;
@@ -543,6 +557,13 @@ async function fetchReadSerialized(
           via: viaPage ? 'page' : 'direct',
           light,
         });
+        // VIP 章（需登录）：记入短期冷却，避免后续退避/翻章反复白发 grant
+        if (String(json.code) === '12' || String(json.code) === '13') {
+          const cp = bookParts(url);
+          const ck = `${cp?.host ?? ''}|${cp?.chapterId ?? ''}`;
+          vipChapterUntil.set(ck, Date.now() + VIP_CHAPTER_COOLDOWN);
+          audit('vip chapter marked', { key: ck, code: json.code, cooldownMs: VIP_CHAPTER_COOLDOWN });
+        }
         return json;
       } catch (e) {
         lastError = e instanceof Error ? e.message : String(e);
@@ -739,6 +760,14 @@ const reuseDisabledUntil = new Map<string, number>();
 const REUSE_FAIL_LIMIT = 2;
 const REUSE_DISABLE_MS = 5 * 60_000;
 
+/**
+ * VIP 章（code:12/13，需登录 STV 账号）无法用匿名通道解锁。确认后短时记住，
+ * 避免后台退避重试与前台翻章反复发 300KB grant、白等几十秒仍读不出来。
+ * 换源/登录后可换章，冷却只针对同一章，且到期后会重新尝试。
+ */
+const vipChapterUntil = new Map<string, number>();
+const VIP_CHAPTER_COOLDOWN = 10 * 60_000;
+
 function parseReadJson(body: string): StvReadResponse {
   const raw = body.replace(/^\uFEFF/, '').trim();
   const start = raw.indexOf('{');
@@ -929,6 +958,12 @@ const site: Site = {
     // 不需要人工验证，也不需要解析章节页 DOM。
     const light = !!opts?.light;
     const json = await fetchReadSerialized(ctx, url, light, opts?.lightTimeoutMs);
+    // 业务错误码（VIP / 章节锁定等）必须在这里转成可读文案抛出：
+    // 否则会走到下面的「没有提取到中文正文」，丢掉 code:12 的 VIP 语义，
+    // Reader 的 paidOrApp 判定匹配不到「登录」，就不会自动换源。
+    if (String(json.code) !== '0') {
+      throw new Error(`SangTacViet：${errorText(json)}`);
+    }
     const paragraphs = extractChinese(json.data || '');
     audit('chapter parsed', { paragraphs: paragraphs.length, light });
     if (!paragraphs.length) {

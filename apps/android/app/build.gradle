@@ -10,8 +10,8 @@ android {
         applicationId 'com.agg.reader'
         minSdk 26
         targetSdk 35
-        versionCode 77
-        versionName '0.5.23'
+        versionCode 78
+        versionName '0.5.24'
     }
 
     signingConfigs {
