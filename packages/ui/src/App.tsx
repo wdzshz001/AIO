@@ -322,7 +322,10 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') back();
+      if (e.key !== 'Escape') return;
+      // 输入框里按 Escape 不应退出页面（原先只在 Reader 内判断，现统一提到全局）
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      back();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

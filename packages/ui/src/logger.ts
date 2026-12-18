@@ -47,13 +47,49 @@ function stringifyData(data: unknown): string {
   }
 }
 
+/** STV 重试/冷却日志 → 一句可读状态；只做展示，不改变任何取数行为 */
+const STV_STATUS_HINTS: Record<string, string> = {
+  'retry on next domain': '正在换域名重试…',
+  'skip domain in cooldown': '域名冷却中，稍后自动重试',
+  'same exit marked down': '线路暂时不可用，稍后自动重试',
+  'domain code7 cooldown': '站点会话冷却中，稍后自动重试',
+};
+
+/** 白名单之外的日志（含后台预取）不映射到界面状态 */
+export function stvStatusHint(message: string): string | undefined {
+  for (const [prefix, hint] of Object.entries(STV_STATUS_HINTS)) {
+    if (message.startsWith(prefix)) return hint;
+  }
+  return undefined;
+}
+
+type DiagListener = (entry: LogEntry) => void;
+const listeners = new Set<DiagListener>();
+
+/** 订阅诊断日志（如把站点重试状态透到阅读器）；返回取消订阅函数 */
+export function subscribeDiag(cb: DiagListener): () => void {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
+}
+
 export function logEvent(tag: string, message: string, data?: unknown): void {
+  const entry: LogEntry = { at: Date.now(), tag, message, data };
   try {
     const list = read();
-    list.push({ at: Date.now(), tag, message, data });
+    list.push(entry);
     write(list);
   } catch {
     /* ignore */
+  }
+  // 单个订阅者抛错不影响日志写入与其它订阅者
+  for (const cb of listeners) {
+    try {
+      cb(entry);
+    } catch {
+      /* ignore */
+    }
   }
 }
 

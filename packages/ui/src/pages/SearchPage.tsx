@@ -200,6 +200,14 @@ export default function SearchPage({
           onClick={() => onOpenBook(item.siteId, item.book.url)}
         >
           <Cover src={item.book.cover} title={displayText(item.book.title)} className="book-cover" />
+          {item.sourceCount > 1 && (
+            <span
+              className="source-count"
+              title={`来自 ${item.sourceCount} 个来源；当前来源：${sites.find((s) => s.id === item.siteId)?.name ?? item.siteId}`}
+            >
+              {item.sourceCount} 源
+            </span>
+          )}
           <span className="book-title">{displayText(item.book.title)}</span>
           {item.book.extra && <span className="book-author">{displayText(item.book.extra)}</span>}
         </button>
@@ -228,6 +236,15 @@ export default function SearchPage({
     setHistory(addSearchHistory(q));
     setFocused(false);
     run(q);
+  };
+
+  const stop = () => {
+    // 递增 runRef 让在途回调全部失效；请求本身仍会跑完并写缓存，但不再更新界面
+    runRef.current += 1;
+    setStates({});
+    setSubjects([]);
+    setSubjectState('idle');
+    setSubjectError('');
   };
 
   const failed = visibleSites.filter((s) => states[s.id]?.status === 'error');
@@ -465,12 +482,17 @@ export default function SearchPage({
             </>
           )}
 
-          {(loadingCount > 0 || failed.length > 0) && (
+          {(loadingCount > 0 || failed.length > 0 || subjectState === 'loading') && (
             <div className="search-status">
-              {loadingCount > 0 && (
-                <span className="result-note">
-                  <span className="spinner" /> 正在搜索更多来源…
-                </span>
+              {(loadingCount > 0 || subjectState === 'loading') && (
+                <>
+                  <span className="result-note">
+                    <span className="spinner" /> 正在搜索更多来源…
+                  </span>
+                  <button className="chip small" onClick={stop}>
+                    停止搜索
+                  </button>
+                </>
               )}
               {failed.map((site) => (
                 <button

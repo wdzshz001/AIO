@@ -3,15 +3,17 @@ import fs from 'node:fs';
 import { buildSite, normalizeKeyword } from '../packages/adapters/src/subscription/engine.ts';
 import { jsonPath } from '../packages/adapters/src/subscription/jsonpath.ts';
 
-const file = new URL('../_ref/subscription.json', import.meta.url);
-if (!fs.existsSync(file)) {
-  console.log('subscription.json 不存在，跳过');
-  process.exit(0);
-}
+// 夹具随仓库提交（scripts/fixtures/），本地与 CI 跑的是同一份数据。
+// 之前读的是被 .gitignore 忽略的 _ref/subscription.json，CI 上不存在就
+// `console.log('不存在，跳过'); process.exit(0)`，看似通过实则没跑。
+// 现在缺失直接抛错 —— 测试不允许「静默跳过」。
+const file = new URL('./fixtures/subscription.json', import.meta.url);
+assert.ok(fs.existsSync(file), `订阅夹具缺失：${file.pathname}（应随仓库提交）`);
 
 const json = JSON.parse(fs.readFileSync(file, 'utf8'));
 assert.equal(json.schemaVersion, 2);
-assert.ok(json.mediaSources.length >= 20);
+assert.ok(Array.isArray(json.mediaSources), 'mediaSources 必须是数组');
+assert.ok(json.mediaSources.length >= 20, `订阅源数量异常：${json.mediaSources.length}`);
 
 const sites = json.mediaSources.map((src) => {
   const site = buildSite(src);

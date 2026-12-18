@@ -2403,11 +2403,6 @@ img {
   border: 1px solid var(--line);
   background: var(--bg-elev);
   user-select: text;
-}
-  background: var(--bg-elev);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 12px;
   font-size: 11px;
   line-height: 1.7;
   color: var(--text-dim);
@@ -3096,7 +3091,6 @@ body {
   border: 1px solid var(--line);
   background: var(--bg-elev);
   user-select: text;
-}
   margin: 0 0 12px;
 }
 
@@ -3583,4 +3577,31 @@ body {
 .reader-dir-current {
   flex: 0 0 auto;
   font-size: 10px;
+}
+
+/* 搜索结果卡片：多源角标。绝对定位，不参与 book-card 的 flex 布局 */
+.book-card {
+  position: relative;
+}
+
+.source-count {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+  font-size: 10px;
+  line-height: 1.5;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* STV 重试/冷却提示：跟在 loading 文案后的一行浅色状态 */
+.reader-status {
+  display: block;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-dim);
 }

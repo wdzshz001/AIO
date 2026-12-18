@@ -58,6 +58,21 @@ const ranked = filterSites(
 );
 assert.deepEqual(ranked.map((s) => s.id), ['b', 'a']);
 
+// 首选源优先于排序权重：即使首选源的 rank 很差也要排第一
+const prefBeatsRank = filterSites(
+  [
+    { id: 'a', name: 'A', baseUrl: 'https://a', kind: 'novel' },
+    { id: 'b', name: 'B', baseUrl: 'https://b', kind: 'novel' },
+  ],
+  {
+    flightMode: true,
+    sourceNsfw: {},
+    preferredSource: { novel: 'b' },
+    sourceRank: { a: 1, b: 999 },
+  },
+);
+assert.deepEqual(prefBeatsRank.map((s) => s.id), ['b', 'a']);
+
 // 排序权重
 const byRank = filterSites(
   [

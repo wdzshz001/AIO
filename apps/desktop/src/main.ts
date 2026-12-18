@@ -2,9 +2,17 @@ import { app, BrowserWindow, ipcMain, Menu, nativeImage, net, protocol, session,
 import type { Session } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { runSmoke } from './smoke.ts';
+import { handleAggmediaRequest } from './media-proxy.ts';
+import {
+  applyHotUpdate,
+  checkHotUpdate,
+  currentHotRoot,
+  hotVersion,
+  initHotRoot,
+  resolveAggFile,
+} from './hot-update.ts';
 
 interface HttpRequestOpts {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -40,40 +48,6 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-/** 媒体代理：渲染进程不直接连 CDN，统一由主进程带 UA/Referer 取流 */
-function mediaProxyUrl(target: string, referer?: string, userAgent?: string, cookies?: string): string {
-  const p = new URLSearchParams({ u: target });
-  if (referer) p.set('r', referer);
-  if (userAgent) p.set('ua', userAgent);
-  if (cookies) p.set('ck', cookies);
-  return `aggmedia://stream/?${p.toString()}`;
-}
-
-/** 把 m3u8 里的相对地址全部改写成代理地址 */
-function rewritePlaylist(
-  text: string,
-  base: string,
-  referer: string,
-  userAgent?: string,
-  cookies?: string,
-): string {
-  return text
-    .split(/\r?\n/)
-    .map((line) => {
-      const t = line.trim();
-      if (!t) return line;
-      if (t.startsWith('#')) {
-        return line.replace(
-          /URI="([^"]+)"/g,
-          (_m, uri: string) =>
-            `URI="${mediaProxyUrl(new URL(uri, base).toString(), referer, userAgent, cookies)}"`,
-        );
-      }
-      return mediaProxyUrl(new URL(t, base).toString(), referer, userAgent, cookies);
-    })
-    .join('\n');
-}
-
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
 
@@ -97,127 +71,6 @@ let networkTimeoutMs = 30_000;
 let tray: Tray | null = null;
 let trayEnabled = false;
 let quitting = false;
-
-/**
- * Windows Web Bundle 热更新：
- * - 只覆盖 index.html / renderer.js / renderer.css
- * - 主进程/原生能力仍由 EXE 决定
- * - 先通知，用户在设置里手动下载并应用
- */
-const HOT_BASE =
-  process.env.AGG_HOT_BASE || 'https://github.com/wdzshz001/AIO/releases/latest/download';
-const HOT_FILES = ['index.html', 'renderer.js', 'renderer.css'] as const;
-let hotRoot: string | null = null;
-
-interface HotManifest {
-  version: string;
-  builtAt?: string;
-  files: Record<string, string>;
-}
-
-function hotBaseDir(): string {
-  return path.join(app.getPath('userData'), 'hot', 'win');
-}
-
-function sha256(buf: Buffer): string {
-  return createHash('sha256').update(buf).digest('hex');
-}
-
-function hotVersionValue(version: string): number[] {
-  return version
-    .replace(/^v/i, '')
-    .split(/[.+-]/)
-    .map((x) => Number.parseInt(x, 10) || 0)
-    .slice(0, 3);
-}
-
-function versionGreater(a: string, b: string): boolean {
-  const av = hotVersionValue(a);
-  const bv = hotVersionValue(b);
-  for (let i = 0; i < 3; i++) {
-    if ((av[i] ?? 0) !== (bv[i] ?? 0)) return (av[i] ?? 0) > (bv[i] ?? 0);
-  }
-  return false;
-}
-
-function readHotCurrent(): (HotManifest & { root: string }) | null {
-  try {
-    const dir = hotBaseDir();
-    const current = JSON.parse(fs.readFileSync(path.join(dir, 'current.json'), 'utf8')) as HotManifest;
-    const root = path.join(dir, current.version.replace(/[^\w.-]/g, '_'));
-    if (!current.version || !current.files || !fs.existsSync(path.join(root, 'index.html'))) return null;
-    // 重装/升级 EXE 后，旧热更新不能覆盖更新的壳
-    if (!versionGreater(current.version, app.getVersion())) return null;
-    for (const name of HOT_FILES) {
-      const file = path.join(root, name);
-      const expected = current.files[name];
-      if (!expected || !fs.existsSync(file)) return null;
-      if (sha256(fs.readFileSync(file)) !== expected) return null;
-    }
-    return { ...current, root };
-  } catch {
-    return null;
-  }
-}
-
-function resolveAggFile(rel: string): string {
-  const hot = hotRoot ? path.resolve(hotRoot, '.' + rel) : '';
-  if (hotRoot && hot.startsWith(hotRoot + path.sep) && fs.existsSync(hot)) return hot;
-  return path.resolve(__dirname, '.' + rel);
-}
-
-async function fetchJson<T>(url: string): Promise<T> {
-  const res = await net.fetch(url, { cache: 'no-store' } as RequestInit);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return (await res.json()) as T;
-}
-
-async function checkHotUpdate(): Promise<{
-  available: boolean;
-  version?: string;
-  current?: string;
-  error?: string;
-}> {
-  try {
-    const current = readHotCurrent()?.version ?? app.getVersion();
-    const manifest = await fetchJson<HotManifest>(`${HOT_BASE}/hot-win.json`);
-    const available = !!manifest.version && versionGreater(manifest.version, current);
-    return { available, version: manifest.version, current };
-  } catch (e) {
-    return { available: false, error: e instanceof Error ? e.message : String(e) };
-  }
-}
-
-async function applyHotUpdate(version: string): Promise<{ ok: boolean; error?: string; version?: string }> {
-  try {
-    const manifest = await fetchJson<HotManifest>(`${HOT_BASE}/hot-win.json`);
-    if (!manifest.version || manifest.version !== version) throw new Error('版本已变化，请重新检查');
-    const dir = hotBaseDir();
-    const target = path.join(dir, version.replace(/[^\w.-]/g, '_'));
-    const tmp = path.join(dir, `.tmp-${Date.now()}`);
-    fs.mkdirSync(tmp, { recursive: true });
-    for (const name of HOT_FILES) {
-      const res = await net.fetch(`${HOT_BASE}/hot-win-${name}`, { cache: 'no-store' } as RequestInit);
-      if (!res.ok) throw new Error(`下载 ${name} 失败（HTTP ${res.status}）`);
-      const buf = Buffer.from(await res.arrayBuffer());
-      const expected = manifest.files?.[name];
-      if (!expected || sha256(buf) !== expected) throw new Error(`${name} 校验失败`);
-      fs.writeFileSync(path.join(tmp, name), buf);
-    }
-    fs.rmSync(target, { recursive: true, force: true });
-    fs.renameSync(tmp, target);
-    const current = { ...manifest, root: target };
-    const currentPath = path.join(dir, 'current.json');
-    fs.writeFileSync(currentPath + '.tmp', JSON.stringify(current, null, 2));
-    fs.rmSync(currentPath, { force: true });
-    fs.renameSync(currentPath + '.tmp', currentPath);
-    hotRoot = target;
-    setTimeout(() => mainWindow?.webContents.reload(), 700);
-    return { ok: true, version };
-  } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
-  }
-}
 
 /** 每个站点独立分区，Cookie / 登录态互不干扰 */
 function siteSession(id: string): Session {
@@ -998,14 +851,16 @@ function registerIpc(): void {
 
   ipcMain.handle('agg:app-info', () => ({
     version: app.getVersion(),
-    hotVersion: readHotCurrent()?.version,
+    hotVersion: hotVersion(),
     electron: process.versions.electron,
     chrome: process.versions.chrome,
     platform: process.platform,
   }));
 
   ipcMain.handle('agg:hot-check', () => checkHotUpdate());
-  ipcMain.handle('agg:hot-apply', (_e, version: string) => applyHotUpdate(version));
+  ipcMain.handle('agg:hot-apply', (_e, version: string) =>
+    applyHotUpdate(version, () => mainWindow?.webContents.reload()),
+  );
 
   ipcMain.handle('agg:open-data', () => shell.openPath(app.getPath('userData')));
 
@@ -1136,88 +991,21 @@ const menu = Menu.buildFromTemplate([
 
 app.whenReady().then(() => {
   session.defaultSession.setUserAgent(UA);
-  hotRoot = readHotCurrent()?.root ?? null;
+  initHotRoot();
+  const base = path.resolve(__dirname);
 
   protocol.handle('agg', (request) => {
     const { pathname } = new URL(request.url);
     const rel = decodeURIComponent(pathname === '/' ? '/index.html' : pathname);
-    const file = resolveAggFile(rel);
-    const base = path.resolve(__dirname);
-    if (file !== base && !file.startsWith(base + path.sep) && !(hotRoot && file.startsWith(hotRoot + path.sep))) {
+    const file = resolveAggFile(rel, base);
+    const hot = currentHotRoot();
+    if (file !== base && !file.startsWith(base + path.sep) && !(hot && file.startsWith(hot + path.sep))) {
       return new Response('forbidden', { status: 403 });
     }
     return net.fetch(pathToFileURL(file).toString());
   });
 
-  protocol.handle('aggmedia', async (request) => {
-    const url = new URL(request.url);
-    const target = url.searchParams.get('u');
-    if (!target) return new Response('missing u', { status: 400 });
-
-    const referer = url.searchParams.get('r') || '';
-    const ua = url.searchParams.get('ua') || UA;
-    const cookies = url.searchParams.get('ck') || '';
-    const headers: Record<string, string> = {
-      'user-agent': ua,
-      accept: '*/*',
-      'accept-language': 'zh-CN,zh;q=0.9',
-    };
-    if (referer) headers.referer = referer;
-    if (cookies) headers.cookie = cookies;
-    const range = request.headers.get('range');
-    if (range) headers.range = range;
-
-    let upstream: Response;
-    try {
-      // 必须用 net.fetch（Chromium 网络栈，会走系统代理）；Node 的 fetch 不走系统代理，
-      // 在有代理的环境里直连 CDN 会超时，表现为播放器一直 0:00。
-      upstream = await net.fetch(target, { headers, redirect: 'follow' });
-    } catch (e) {
-      return new Response('upstream error: ' + (e as Error).message, { status: 502 });
-    }
-
-    const ctype = upstream.headers.get('content-type') || '';
-    const isPlaylist = /mpegurl/i.test(ctype) || /\.m3u8(\?|$)/i.test(target);
-
-    if (isPlaylist) {
-      const text = await upstream.text();
-      return new Response(rewritePlaylist(text, target, referer, ua, cookies), {
-        status: upstream.status,
-        headers: {
-          'content-type': 'application/vnd.apple.mpegurl',
-          'access-control-allow-origin': '*',
-          'cache-control': 'no-store',
-        },
-      });
-    }
-
-    // mp4 这类由 <video> 直接加载的文件必须原样返回上游 Response：
-    // 重新包装成 new Response(stream) 会让 Chromium 媒体加载器报 MEDIA_ERR_SRC_NOT_SUPPORTED。
-    const isDirectVideo =
-      /^video\/(mp4|x-m4v|webm|quicktime)/i.test(ctype) ||
-      /\.(mp4|m4v|webm|mov)(\?|$)/i.test(target);
-    if (isDirectVideo) return upstream;
-
-    const body = upstream.body;
-    const out = new Headers({
-      'content-type': ctype || 'application/octet-stream',
-      'access-control-allow-origin': '*',
-      'accept-ranges': 'bytes',
-    });
-    const contentLength = upstream.headers.get('content-length');
-    if (contentLength) out.set('content-length', contentLength);
-    const contentRange = upstream.headers.get('content-range');
-    if (contentRange) out.set('content-range', contentRange);
-    // 图片/HLS 分片是重复访问最多的资源，交给 Chromium HTTP 缓存
-    if (/^image\//i.test(ctype)) {
-      out.set('cache-control', 'public, max-age=604800, immutable');
-    } else if (/\.(ts|m4s)(\?|$)/i.test(target) || /video\/(mp2t|iso\.segment)/i.test(ctype)) {
-      out.set('cache-control', 'public, max-age=86400');
-    }
-
-    // 分片（.ts / .m4s 等）由 hls.js 用 fetch 读取，需要补 CORS；仍然流式透传
-    return new Response(body, { status: upstream.status, headers: out });
-  });
+  protocol.handle('aggmedia', (request) => handleAggmediaRequest(request, UA));
 
   Menu.setApplicationMenu(menu);
   registerIpc();

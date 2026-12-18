@@ -15,6 +15,7 @@ import { preloadImageWindow } from '../preload';
 import { useSites } from '../sites';
 import { bridge } from '../bridge';
 import VideoPlayer from '../components/VideoPlayer';
+import { stvStatusHint, subscribeDiag } from '../logger';
 
 interface Props {
   site: Site;
@@ -252,6 +253,7 @@ export default function Reader({
   const [countdown, setCountdown] = useState<number | null>(null);
   const [playError, setPlayError] = useState('');
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [stvStatus, setStvStatus] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
   const firstIndexRef = useRef(index);
   const lastSavedRef = useRef(0);
@@ -264,6 +266,23 @@ export default function Reader({
   const [page, setPage] = useState(1);
 
   const chapter = chapters[index];
+
+  // STV 重试/冷却状态透出：复用诊断日志通道，不改适配器运行时逻辑
+  useEffect(() => {
+    if (site.id !== 'sangtacviet') return;
+    const off = subscribeDiag((entry) => {
+      if (entry.tag !== 'sangtacviet') return;
+      const hint = stvStatusHint(entry.message);
+      if (hint) setStvStatus(hint);
+    });
+    return off;
+  }, [site.id]);
+
+  // 换章后清掉上一章遗留的提示
+  useEffect(() => {
+    setStvStatus('');
+  }, [chapter?.url]);
+
   const startAt = index === firstIndexRef.current ? initialPosition : undefined;
   const filteredChapters = dirFilter.trim()
     ? chapters.filter((c) => (c.title || '').toLowerCase().includes(dirFilter.trim().toLowerCase()))
@@ -528,11 +547,11 @@ export default function Reader({
       if (e.target instanceof HTMLInputElement) return;
       if (e.key === 'ArrowLeft' && index > 0) onNavigate(index - 1);
       else if (e.key === 'ArrowRight' && index < chapters.length - 1) onNavigate(index + 1);
-      else if (e.key === 'Escape') onBack();
+      // Escape 由 App 的全局监听统一处理，避免同一次按键退两层
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [index, chapters.length, onNavigate, onBack]);
+  }, [index, chapters.length, onNavigate]);
 
   const updatePrefs = (patch: Partial<ReaderPrefs>) => {
     const next = { ...prefs, ...patch };
@@ -682,8 +701,8 @@ export default function Reader({
           <button
             className="icon-btn"
             onClick={refreshChapter}
-            title="刷新当前章节"
-            aria-label="刷新当前章节"
+            title="清除本章缓存并重新获取"
+            aria-label="清除本章缓存并重新获取"
             disabled={loading}
           >
             <RefreshIcon />
@@ -837,14 +856,23 @@ export default function Reader({
           <div className="loading">
             <span className="spinner" />
             {chapter && !content ? '正在准备播放…' : '正在加载…'}
+            {stvStatus && (
+              <span className="reader-status" aria-live="polite">
+                {stvStatus}
+              </span>
+            )}
           </div>
         )}
 
         {error && (
           <div className="error-box">
             <p>{error}</p>
-            <button className="text-btn" onClick={() => onNavigate(index)}>
-              重试
+            <button
+              className="text-btn"
+              onClick={refreshChapter}
+              title="清除本章缓存后重新获取"
+            >
+              重新加载
             </button>
           </div>
         )}

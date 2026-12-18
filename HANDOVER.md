@@ -1,6 +1,11 @@
-# 聚合阅读 · 交接说明
+# 聚合阅读 · 历史交接归档
 
-> 给下一个对话的上下文。最后更新：2026-11-22 晚（双端打包 + 起点自动换源 + 动画自动选源）。
+> **本文件已停止更新**：它是 2026-11-22 当时的完整交接记录，只用于查历史细节与踩坑结论。
+> 当前状态（版本、已知限制、决策树、工程约定）的**唯一来源**是 [AI_HANDOVER.md](AI_HANDOVER.md)。
+> 当前状态（0.5.24，2026-12-18）请先读 [AI_HANDOVER.md](AI_HANDOVER.md)；本文件主要是历史细节。
+>
+> 归档日期：2026-11-22 晚（双端打包 + 起点自动换源 + 动画自动选源）。
+> 文中的版本号、产物名与"待完成"清单均可能已过期，以 AI_HANDOVER.md 和 `package.json` 为准。
 >
 > 双端编译：[docs/BUILD.md](docs/BUILD.md)；双端差异/影响范围：[docs/PLATFORM.md](docs/PLATFORM.md)；
 > Git CI 与热更新：[docs/HOT-UPDATE.md](docs/HOT-UPDATE.md)。
@@ -11,7 +16,7 @@
 提供一致的列表、详情、阅读/播放体验。
 
 技术栈：Electron（桌面壳）+ React（UI）+ TypeScript，monorepo（npm workspaces）。
-仓库**尚未 git init**，建议先初始化再做大改。
+仓库已 `git init`，分支 `main`，与 `origin/main` 同步；改动前先确认基线（`npm run check && npm test`）。
 
 **三个应用：**
 
@@ -44,7 +49,7 @@
 
 ### Windows 免安装包
 
-- `npm run dist:win` → `release/聚合阅读-0.5.21-portable.exe`
+- `npm run dist:win` → `release/聚合阅读-<当前版本>-portable.exe`（版本见 `package.json`）
 - `apps/desktop/package.json` 内置 electron-builder `portable` 配置；本机无 GitHub Electron 下载网络，
   用 `electronDist: ../../node_modules/electron/dist` 走本地 Electron。
 - `winCodeSign` 在本机因无符号链接权限解压失败，暂时 `signAndEditExecutable: false`；
@@ -527,7 +532,7 @@ node scripts/check-sources.mjs                  # 查看订阅源当前域名
 
 ## 十、下个对话建议的起手式
 
-1. 先 `git init` 并提交当前状态，避免后续重构无回滚点。
+1. 确认 `main` 与 `origin/main` 同步、工作区干净，避免后续重构无回滚点。
 2. 跑一次 `npm run check` + `npm test` + `npm run smoke`，确认基线可用。
 3. 优先级：选源偏好引擎（P0）→ 订阅节流/缓存（P1）→ 剧集类型（P2）。
 4. 动 Cloudflare 源需要用户配合点验证，无法自动化验证。

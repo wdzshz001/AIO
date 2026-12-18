@@ -16,11 +16,21 @@
     "start": "node scripts/dev.mjs",
     "smoke": "node scripts/smoke.mjs",
     "check": "tsc -p tsconfig.json",
-    "test": "node scripts/test-core.mjs && node scripts/test-settings.mjs && node scripts/test-subscription.mjs",
+    "test": "node scripts/test-core.mjs && node scripts/test-settings.mjs && node scripts/test-subscription.mjs && node scripts/test-bridge.mjs && node scripts/test-ctx.mjs && node scripts/test-text.mjs && node scripts/test-cache.mjs && node scripts/test-logger.mjs && node scripts/version.mjs check",
     "test:core": "node scripts/test-core.mjs",
     "test:settings": "node scripts/test-settings.mjs",
     "test:subscription": "node scripts/test-subscription.mjs",
+    "test:bridge": "node scripts/test-bridge.mjs",
+    "test:ctx": "node scripts/test-ctx.mjs",
+    "test:text": "node scripts/test-text.mjs",
+    "test:cache": "node scripts/test-cache.mjs",
+    "test:logger": "node scripts/test-logger.mjs",
+    "version:check": "node scripts/version.mjs check",
+    "version:set": "node scripts/version.mjs set",
     "probe": "node scripts/probe.mjs"
+  },
+  "engines": {
+    "node": ">=22.18.0 <23"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

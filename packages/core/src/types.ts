@@ -186,6 +186,10 @@ export interface HostBridge {
   setImmersive?(on: boolean): Promise<void> | void;
   /** Android：视频播放时进入横屏全屏 */
   setVideoFullscreen?(on: boolean): Promise<void> | void;
+  /** Android：把基础 Cookie 写入全局 CookieManager（站点要求证明可写 Cookie） */
+  setSiteCookie?(siteId: string, url: string, cookie: string): Promise<void>;
+  /** Android：同步生成本地媒体代理地址；桌面用 aggmedia:// 协议，不需要 */
+  proxyUrl?(url: string, referer?: string, ua?: string, cookies?: string): string;
 }
 
 export interface AppInfo {
